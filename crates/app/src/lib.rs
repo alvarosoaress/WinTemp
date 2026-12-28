@@ -3,6 +3,7 @@
 
 pub mod control;
 pub mod platform;
+pub mod render;
 pub mod tray;
 
 use std::fmt;
