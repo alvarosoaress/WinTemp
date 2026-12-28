@@ -180,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
 
-The packaging script creates `dist\WinTemp-v0.1.0-win-x64.zip`. Main contents:
+The packaging script creates `dist\WinTemp-v1.0.0-win-x64.zip`. Main contents:
 
 ```text
 WinTemp.exe                main process (native Win32)
@@ -277,7 +277,7 @@ Repository scripts:
 # fmt, clippy, workspace tests, and release build; stops at the first failure.
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Builds dist\stage and creates dist\WinTemp-v0.1.0-win-x64.zip.
+# Builds dist\stage and creates dist\WinTemp-v1.0.0-win-x64.zip.
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 
 # Safe smoke test in fake mode with a temporary folder: strip, panel, job object, exit.

@@ -99,7 +99,7 @@ mod winhttp {
         MAX_BODY_BYTES,
     };
 
-    const AGENT: &str = "WinTemp/0.1 (Windows)";
+    const AGENT: &str = "WinTemp/1.0 (Windows)";
 
     /// Cliente WinHTTP síncrono com timeouts fixos por instância.
     #[derive(Debug, Clone)]
@@ -303,7 +303,7 @@ mod winhttp {
 
     fn build_headers(extra: &[(&str, &str)]) -> Result<Vec<u16>, HttpError> {
         let mut text =
-            String::from("User-Agent: WinTemp/0.1 (Windows)\r\nAccept: application/json\r\n");
+            String::from("User-Agent: WinTemp/1.0 (Windows)\r\nAccept: application/json\r\n");
         for (name, value) in extra {
             let invalid_name = name.is_empty()
                 || name.contains(':')

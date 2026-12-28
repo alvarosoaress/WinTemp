@@ -3,7 +3,7 @@
 O código próprio do WinTemp (crates, scripts, ícones próprios e documentação) é
 distribuído sob a licença MIT (`LICENSE`). Este arquivo lista os componentes de terceiros
 incorporados, adaptados ou redistribuídos no repositório e no pacote
-`WinTemp-v0.1.0-win-x64.zip`, com origem, versão, licença e arquivos afetados.
+`WinTemp-v1.0.0-win-x64.zip`, com origem, versão, licença e arquivos afetados.
 
 ## 1. Módulos PawnIO (LGPL-2.1-or-later)
 

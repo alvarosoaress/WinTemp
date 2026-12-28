@@ -47,7 +47,7 @@ instalado pelo `winget` (`namazso.PawnIO`) e não é removido pelo app.
 ## Chamadas de rede
 
 Todas usam HTTPS via WinHTTP do sistema (proxy configurado no Windows é respeitado), com
-`User-Agent: WinTemp/0.1 (Windows)` e `Accept: application/json`. Redirecionamentos
+`User-Agent: WinTemp/1.0 (Windows)` e `Accept: application/json`. Redirecionamentos
 são desabilitados (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`): uma resposta 3xx não é seguida,
 então a URL com coordenadas nunca é reenviada a outro host. O corpo da resposta é limitado
 a 512 KiB e as requisições têm timeout total de 8 s.
