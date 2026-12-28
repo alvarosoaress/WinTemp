@@ -111,3 +111,48 @@ Execução: `MONITOR_DE_BARRA_CONFIG_DIR=<pasta temporária> target/debug/monito
 - Início com o Windows (registro real): switch ligado gravou `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MonitorDeBarra = "C:\...\target\debug\monitor-de-barra.exe --autostart"` e o snapshot confirmou o switch ligado com “Salvo”; em seguida o switch foi desligado e tanto `Run\MonitorDeBarra` quanto `StartupApproved\Run\MonitorDeBarra` foram removidos (consultados com `reg query`).
 - “Abrir logs” criou a pasta `logs`, o botão saiu da pendência sem banner de erro (comando `OpenLogs` respondido com `Ok`; o coordenador executa `explore` na pasta); “Privacidade” exibiu o texto inline.
 - TextInput real: colagem de “São Paulo” com acentos, Ctrl+A/C/X/V, setas, Home/End/Delete/Backspace; “Nenhuma cidade encontrada.” apareceu para “ao paul”.
+
+## Tarefa 13 — Ativação e remoção do auxiliar de CPU com UAC
+
+Status: implementação e testes sintéticos concluídos. A validação manual com UAC, `winget`, SCM e `%ProgramFiles%` reais está pendente de autorização explícita do usuário e não foi executada nem simulada como sucesso.
+
+### Comandos e resultados
+
+- `cargo fmt --all -- --check` — PASS.
+- `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
+- `cargo test --workspace` — PASS:
+  - `monitor-core` lib: 94 passaram, 1 ignorado;
+  - `monitor-core` `sensors_service`: 23 passaram; `winhttp_local`: 6 passaram;
+  - `monitor-cputemp`: 16 passaram (1 novo);
+  - `monitor-de-barra` lib: 200 passaram (16 de `setup_cpu`, 6 novos de backend, 3 de estado);
+  - `monitor-de-barra` bin: 0; `probe_live`: 1 ignorado; `taskbar_live`: 2 ignorados;
+  - `monitor-de-barra-ui` lib: 18 passaram; doc-tests: 0.
+- `cargo build -p monitor-de-barra` — PASS.
+- Verificação real do caminho não elevado: `target/debug/monitor-de-barra.exe --cpu-setup` e `--cpu-remove` com `MONITOR_DE_BARRA_CONFIG_DIR` temporário e sessão sem privilégio de administrador retornaram `6`, sem criar janela, bandeja, painel ou processo residual, e gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` e `code=6` (nada tocou PawnIO, winget, SCM ou Program Files).
+
+### TDD (RED/GREEN)
+
+- RED 1: `crates/app/src/setup_cpu.rs` criado só com os testes de funções puras e `pub mod setup_cpu;` em `lib.rs`; `cargo test -p monitor-de-barra --lib setup_cpu` falhou na compilação com `E0425`/`E0433` (funções e tipos de `setup_cpu` ausentes), 67 erros.
+- GREEN 1: implementação de `setup_cpu.rs`; 16/16 testes de `setup_cpu` passaram (uma expectativa de relógio virtual foi corrigida no teste).
+- RED 2: testes novos de estado e backend adicionados antes da implementação; `cargo test -p monitor-de-barra --lib` falhou com `E0432` (`state::HelperAction`), `E0407` (`launch_helper_setup`/`sample_cpu_reading` fora de `BackendPorts`), `E0422`/`E0599`/`E0609` (`CpuReading`, `HelperFinished`, `pending_helper`, `ConfigChange::Helper` ausentes).
+- GREEN 2: implementação em `state.rs`, `backend.rs`, `main.rs` e ajuste de módulos do `cputemp`; 200/200 testes da lib passaram.
+
+### Cobertura sintética (sem UAC, winget, SCM ou Program Files)
+
+- `setup_cpu` (16): `service_bin_path_uses_program_files_cpu_helper`, `required_files_lists_helper_and_three_pawnio_files`, `missing_required_files_detects_complete_and_incomplete_package_layout`, `resolve_source_file_falls_back_to_repo_helper_pawnio_in_dev_layout`, `copy_helper_files_copies_required_and_optional_notice`, `remove_helper_dir_only_deletes_folders_with_our_files`, `exit_code_to_status_maps_all_documented_codes`, `setup_error_maps_to_cli_exit_codes`, `setup_command_args_and_mode_parsing`, `setup_stage_labels_are_stable`, `winget_arguments_match_plan`, `find_winget_searches_path_then_local_appdata`, `wait_for_condition_uses_virtual_clock_until_timeout`, `reading_poll_accepts_ok_and_unsupported_and_times_out_on_publisher_errors`, `is_admin_returns_bool_without_panicking`, `setup_log_appends_stage_and_exit_lines_inside_config_dir`.
+- `state` (3): `cpu_helper_commands_validate_to_helper_actions` (substitui o antigo `cpu_helper_commands_return_not_ready`), `plan_helper_request_handles_busy_noop_and_start`, `helper_status_from_reading_maps_ipc_results`.
+- `backend` (6, com `MockPorts`): `activate_helper_marks_installing_launches_and_completes_after_finish` (inclui atualização de sensores durante `Installing` sem sobrescrever o estado e outro comando atendido durante o setup), `helper_exit_zero_maps_ipc_reading_to_status_and_keeps_ok`, `helper_exit_errors_publish_status_and_reply_internal_or_cancelled` (códigos 2, 3, 4, 5, 6, 11, 1223, -1, -2, 1), `remove_helper_marks_removing_and_sets_not_installed_on_code_10`, `helper_requests_are_busy_while_pending_and_noop_when_already_in_target_state`, `helper_finish_after_disconnect_updates_state_and_stale_events_are_ignored`.
+- `monitor-cputemp` (1): `module_candidates_prefer_installed_pawnio_subfolder` (o serviço instalado em `cpu-helper` procura os módulos em `cpu-helper\pawnio`).
+
+### Pendente de autorização do usuário (teste manual com UAC)
+
+Nada abaixo foi executado; os testes automatizados usam portas falsas e não abrem UAC.
+
+1. Clicar “Ativar leitura da CPU”; aceitar o UAC; confirmar instalação do PawnIO via winget e criação do serviço (`sc query MonitorDeBarraCpu`), com a UI passando por “Instalando…” até “Auxiliar de CPU em execução”.
+2. Rodar `monitor-cputemp.exe --once` elevado e comparar a leitura com Windows/HWiNFO/BatteryHub.
+3. Confirmar que a faixa mostra a temperatura da CPU em ±2 °C do valor de referência e atualiza a cada 5 s.
+4. Testar o cancelamento do UAC (deve mostrar “A instalação foi cancelada.” e permitir “Tentar novamente”).
+5. Clicar “Remover auxiliar”; confirmar que o serviço sumiu, a pasta `%ProgramFiles%\Monitor de Barra\cpu-helper` sumiu, o PawnIO permaneceu e a UI voltou para “Ativar leitura da CPU”.
+6. Conferir `setup.log` e o log de Serviços do Windows após cada operação.
+
+Passos de remoção manual e códigos de saída: `docs/UNINSTALL.md`.

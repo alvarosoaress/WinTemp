@@ -5,6 +5,7 @@ pub mod backend;
 pub mod control;
 pub mod platform;
 pub mod render;
+pub mod setup_cpu;
 pub mod state;
 pub mod tray;
 pub mod workers;

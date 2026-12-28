@@ -14,11 +14,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use monitor_core::config::{Config, LocationSetting, RefreshConfig, TrayMode};
 use monitor_core::config_store::{ConfigLoad, LoadStatus, StoreError};
+use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{IndicatorKind, PlacementMode, ReadingState};
 use monitor_core::net::WinHttpClient;
+use monitor_core::sensors::CpuClient;
 use monitor_core::ui_ipc::{
-    AppSnapshot, ConfigLoadStatus, PanelTab, ReadingsView, SaveStatus, UI_PROTOCOL_VERSION,
-    UiClientMessage, UiCommand, UiError, UiErrorCode, UiServerMessage, UiValue, WeatherView,
+    AppSnapshot, ConfigLoadStatus, HelperStatus, PanelTab, ReadingsView, SaveStatus,
+    UI_PROTOCOL_VERSION, UiClientMessage, UiCommand, UiError, UiErrorCode, UiServerMessage,
+    UiValue, WeatherView,
 };
 use monitor_core::weather::WeatherError;
 
@@ -26,8 +29,10 @@ use crate::control::{ControlMsg, ControlNotifier};
 use crate::platform::autostart::{self, FakeRegistryOps, RegistryOps, WinRegistryOps};
 use crate::platform::panel::{PanelController, PanelEvent, UiSink};
 use crate::platform::taskbar::{StripModel, TaskbarEvent, TaskbarHandle};
+use crate::setup_cpu::{self, SetupMode};
 use crate::state::{
-    AppSnapshotInput, ConfigChange, build_snapshot, derive_helper_status, validate_command,
+    AppSnapshotInput, ConfigChange, HelperAction, HelperRequestOutcome, build_snapshot,
+    derive_helper_status, helper_status_from_reading, plan_helper_request, validate_command,
     weather_loading,
 };
 use crate::tray::TrayCommand;
@@ -79,6 +84,11 @@ pub enum BackendEvent {
     PlacementChanged(PlacementMode),
     Taskbar(TaskbarEvent),
     TrayCommand(crate::tray::TrayCommand),
+    /// O processo elevado de instalação/remoção do auxiliar terminou.
+    HelperFinished {
+        action: HelperAction,
+        exit_code: i32,
+    },
     Resumed,
     Shutdown,
 }
@@ -116,6 +126,11 @@ pub trait BackendPorts {
     /// Aplica `autostart::set` no registro (falha vira `SaveFailed` sem salvar config).
     fn autostart_set(&mut self, enabled: bool) -> Result<(), String>;
     fn schedule_resume_refresh(&mut self);
+    /// Dispara o auxiliar elevado (ShellExecuteExW `runas`) sem bloquear o coordenador;
+    /// o resultado chega depois como `BackendEvent::HelperFinished`.
+    fn launch_helper_setup(&mut self, action: HelperAction);
+    /// Lê a memória compartilhada da CPU uma vez (após instalação bem-sucedida).
+    fn sample_cpu_reading(&mut self) -> Result<CpuReading, CpuIpcError>;
     fn shutdown(&mut self);
 }
 
@@ -274,6 +289,7 @@ fn backend_thread(options: BackendOptions, tx: Sender<BackendEvent>, rx: Receive
         config_dir,
         registry,
         exe_path,
+        fake,
         events: tx.clone(),
     };
 
@@ -325,6 +341,7 @@ struct RealPorts {
     config_dir: PathBuf,
     registry: Box<dyn RegistryOps>,
     exe_path: Option<PathBuf>,
+    fake: bool,
     events: Sender<BackendEvent>,
 }
 
@@ -444,6 +461,42 @@ impl BackendPorts for RealPorts {
             });
     }
 
+    fn launch_helper_setup(&mut self, action: HelperAction) {
+        if self.fake {
+            // Modo fake nunca abre UAC nem toca no SCM: simula a conclusão.
+            let exit_code = match action {
+                HelperAction::Activate => setup_cpu::EXIT_OK_INSTALL,
+                HelperAction::Remove => setup_cpu::EXIT_OK_REMOVE,
+            };
+            let _ = self
+                .events
+                .send(BackendEvent::HelperFinished { action, exit_code });
+            return;
+        }
+        let events = self.events.clone();
+        let _ = thread::Builder::new()
+            .name("monitor-cpu-setup".to_owned())
+            .spawn(move || {
+                let mode = match action {
+                    HelperAction::Activate => SetupMode::Install,
+                    HelperAction::Remove => SetupMode::Remove,
+                };
+                let exit_code = setup_cpu::run_elevated(mode);
+                let _ = events.send(BackendEvent::HelperFinished { action, exit_code });
+            });
+    }
+
+    fn sample_cpu_reading(&mut self) -> Result<CpuReading, CpuIpcError> {
+        if self.fake {
+            return Ok(CpuReading {
+                temp_c: 52.0,
+                at_unix_ms: SystemClock.now_unix_ms(),
+            });
+        }
+        let now_ms = SystemClock.now_unix_ms();
+        CpuClient::open().and_then(|client| client.read(now_ms))
+    }
+
     fn shutdown(&mut self) {
         self.sensors.shutdown();
         self.weather.shutdown();
@@ -493,6 +546,13 @@ struct PendingSave {
     candidate: Config,
 }
 
+struct PendingHelper {
+    action: HelperAction,
+    command_id: u64,
+    /// Conexão que enviou o comando; a resposta é descartada se ela desconectar.
+    sink: UiSink,
+}
+
 /// Núcleo do coordenador, testável com portas falsas.
 pub struct Coordinator {
     config: Config,
@@ -505,6 +565,7 @@ pub struct Coordinator {
     last_manual_refresh: Option<i64>,
     conn: Option<ActiveConnection>,
     pending_saves: VecDeque<PendingSave>,
+    pending_helper: Option<PendingHelper>,
     next_save_request: u64,
     last_indicators: Option<Vec<monitor_core::domain::IndicatorView>>,
     startup_effective: bool,
@@ -531,6 +592,7 @@ impl Coordinator {
             last_manual_refresh: None,
             conn: None,
             pending_saves: VecDeque::new(),
+            pending_helper: None,
             next_save_request: 1,
             last_indicators: None,
             startup_effective: false,
@@ -579,7 +641,10 @@ impl Coordinator {
                 }
                 self.readings.gpu = update.gpu;
                 self.readings.cpu = update.cpu;
-                self.helper = derive_helper_status(&self.readings.cpu);
+                // Durante Installing/Removing o estado transitório prevalece até HelperFinished.
+                if self.pending_helper.is_none() {
+                    self.helper = derive_helper_status(&self.readings.cpu);
+                }
                 self.publish(ports);
             }
             BackendEvent::Weather(view) => {
@@ -599,6 +664,9 @@ impl Coordinator {
             BackendEvent::PlacementChanged(mode) => self.set_placement(mode, ports),
             BackendEvent::Taskbar(event) => self.on_taskbar_event(event, ports),
             BackendEvent::TrayCommand(command) => self.on_tray_command(command, ports),
+            BackendEvent::HelperFinished { action, exit_code } => {
+                self.on_helper_finished(action, exit_code, ports);
+            }
             BackendEvent::Resumed => ports.schedule_resume_refresh(),
             BackendEvent::Shutdown => {}
         }
@@ -732,7 +800,85 @@ impl Coordinator {
                 };
                 self.reply(&sink, id, response);
             }
+            Ok(ConfigChange::Helper(action)) => {
+                self.on_helper_command(sink, id, action, ports);
+            }
         }
+    }
+
+    fn on_helper_command(
+        &mut self,
+        sink: UiSink,
+        command_id: u64,
+        action: HelperAction,
+        ports: &mut dyn BackendPorts,
+    ) {
+        match plan_helper_request(&self.helper, action) {
+            HelperRequestOutcome::Busy => self.reply(
+                &sink,
+                command_id,
+                Err(UiError::new(
+                    UiErrorCode::Busy,
+                    "Já existe uma operação do auxiliar de CPU em andamento",
+                )),
+            ),
+            HelperRequestOutcome::NoOp => {
+                self.reply(&sink, command_id, Ok(UiValue::None));
+            }
+            HelperRequestOutcome::Start(action) => {
+                self.helper = match action {
+                    HelperAction::Activate => HelperStatus::Installing,
+                    HelperAction::Remove => HelperStatus::Removing,
+                };
+                self.pending_helper = Some(PendingHelper {
+                    action,
+                    command_id,
+                    sink,
+                });
+                self.publish(ports);
+                ports.launch_helper_setup(action);
+            }
+        }
+    }
+
+    fn on_helper_finished(
+        &mut self,
+        action: HelperAction,
+        exit_code: i32,
+        ports: &mut dyn BackendPorts,
+    ) {
+        let Some(pending) = self.pending_helper.take() else {
+            return;
+        };
+        if pending.action != action {
+            self.pending_helper = Some(pending);
+            return;
+        }
+        let result = match (action, exit_code) {
+            (HelperAction::Activate, setup_cpu::EXIT_OK_INSTALL) => {
+                let reading = ports.sample_cpu_reading();
+                self.helper = helper_status_from_reading(reading);
+                ports.sensor_refresh();
+                Ok(UiValue::None)
+            }
+            (HelperAction::Remove, setup_cpu::EXIT_OK_REMOVE) => {
+                self.helper = HelperStatus::NotInstalled;
+                ports.sensor_refresh();
+                Ok(UiValue::None)
+            }
+            _ => {
+                self.helper = setup_cpu::exit_code_to_status(exit_code);
+                Err(UiError::new(
+                    UiErrorCode::Internal,
+                    setup_cpu::exit_code_message(exit_code),
+                ))
+            }
+        };
+        self.publish(ports);
+        let _ = pending.sink.send(UiServerMessage::CommandResult {
+            id: pending.command_id,
+            result,
+        });
     }
 
     fn enqueue_save(
@@ -979,12 +1125,14 @@ mod tests {
 
     use monitor_core::config::{FallbackIconMode, Place, PlaceSource, RefreshKind, Theme};
     use monitor_core::config_store::StoreError;
+    use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
     use monitor_core::domain::{IndicatorKind, IndicatorState, UnavailableReason};
     use monitor_core::sensors::SensorUpdate;
     use monitor_core::ui_ipc::{HelperStatus, UiClientMessage, UiCommand, UiValue};
 
     use super::*;
-    use crate::state::{weather_needs_location, weather_ready};
+    use crate::setup_cpu::{exit_code_message, exit_code_to_status};
+    use crate::state::{HelperAction, weather_needs_location, weather_ready};
 
     #[derive(Clone)]
     struct TestClock {
@@ -1037,6 +1185,8 @@ mod tests {
         autostart_set_calls: Vec<bool>,
         resume_schedules: usize,
         shutdown_calls: usize,
+        launched_helpers: Vec<HelperAction>,
+        cpu_sample: Result<CpuReading, CpuIpcError>,
     }
 
     impl MockPorts {
@@ -1061,6 +1211,11 @@ mod tests {
                 autostart_set_calls: Vec::new(),
                 resume_schedules: 0,
                 shutdown_calls: 0,
+                launched_helpers: Vec::new(),
+                cpu_sample: Ok(CpuReading {
+                    temp_c: 52.0,
+                    at_unix_ms: 1_000_000,
+                }),
             }
         }
     }
@@ -1120,6 +1275,12 @@ mod tests {
         }
         fn shutdown(&mut self) {
             self.shutdown_calls += 1;
+        }
+        fn launch_helper_setup(&mut self, action: HelperAction) {
+            self.launched_helpers.push(action);
+        }
+        fn sample_cpu_reading(&mut self) -> Result<CpuReading, CpuIpcError> {
+            self.cpu_sample
         }
     }
 
@@ -2071,6 +2232,427 @@ mod tests {
             HelperStatus::Active {
                 temp_c: 53.0,
                 at_unix_ms: 1_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn activate_helper_marks_installing_launches_and_completes_after_finish() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx); // Welcome
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            10,
+            UiCommand::ActivateCpuHelper,
+        );
+        assert_eq!(ports.launched_helpers, vec![HelperAction::Activate]);
+        assert_eq!(coordinator.helper, HelperStatus::Installing);
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot Installing");
+        };
+        assert_eq!(snapshot.helper, HelperStatus::Installing);
+        assert!(rx.try_recv().is_err(), "comando só responde ao terminar");
+
+        // Atualizações de sensores durante a instalação não sobrescrevem o estado transitório.
+        let mut update = sensor_update(46.0, 50.0);
+        update.cpu = ReadingState::Unavailable(UnavailableReason::NeedsSetup);
+        coordinator.handle_event(BackendEvent::Sensors(update), &mut ports);
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot de sensores");
+        };
+        assert_eq!(snapshot.helper, HelperStatus::Installing);
+        assert_eq!(coordinator.helper, HelperStatus::Installing);
+
+        // O coordenador continua atendendo outros comandos enquanto o setup roda.
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            11,
+            UiCommand::SetTheme { theme: Theme::Dark },
+        );
+        assert_eq!(ports.saves.len(), 1);
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id: ports.saves[0].0,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot do save");
+        };
+        assert_eq!(snapshot.config.theme, Theme::Dark);
+        assert_eq!(snapshot.helper, HelperStatus::Installing);
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("CommandResult do save");
+        };
+        assert_eq!(id, 11);
+        assert_eq!(result, Ok(UiValue::None));
+
+        ports.cpu_sample = Ok(CpuReading {
+            temp_c: 52.0,
+            at_unix_ms: 1_000_000,
+        });
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Activate,
+                exit_code: 0,
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot final");
+        };
+        assert_eq!(
+            snapshot.helper,
+            HelperStatus::Active {
+                temp_c: 52.0,
+                at_unix_ms: 1_000_000
+            }
+        );
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("CommandResult do auxiliar");
+        };
+        assert_eq!(id, 10);
+        assert_eq!(result, Ok(UiValue::None));
+        assert_eq!(ports.sensor_refresh_calls, 1);
+        assert!(coordinator.pending_helper.is_none());
+    }
+
+    #[test]
+    fn helper_exit_zero_maps_ipc_reading_to_status_and_keeps_ok() {
+        let cases = [
+            (
+                Ok(CpuReading {
+                    temp_c: 61.5,
+                    at_unix_ms: 777,
+                }),
+                HelperStatus::Active {
+                    temp_c: 61.5,
+                    at_unix_ms: 777,
+                },
+            ),
+            (
+                Err(CpuIpcError::UnsupportedCpu),
+                HelperStatus::UnsupportedCpu,
+            ),
+            (Err(CpuIpcError::DriverMissing), HelperStatus::DriverMissing),
+        ];
+        for (sample, expected) in cases {
+            let (mut coordinator, _clock, mut ports) = setup(Config::default());
+            ports.cpu_sample = sample;
+            let rx = connect(&mut coordinator, &mut ports, 1);
+            let _ = recv(&rx);
+            send_command(
+                &mut coordinator,
+                &mut ports,
+                1,
+                1,
+                UiCommand::ActivateCpuHelper,
+            );
+            let _ = recv(&rx); // Snapshot Installing
+            coordinator.handle_event(
+                BackendEvent::HelperFinished {
+                    action: HelperAction::Activate,
+                    exit_code: 0,
+                },
+                &mut ports,
+            );
+            let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+                panic!("Snapshot");
+            };
+            assert_eq!(snapshot.helper, expected, "{sample:?}");
+            let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+                panic!("CommandResult");
+            };
+            assert_eq!(id, 1);
+            assert_eq!(result, Ok(UiValue::None));
+            assert_eq!(ports.sensor_refresh_calls, 1);
+        }
+
+        // ReadError/NotCreated viram Error { code: 5 }; o comando ainda foi Ok (código 0).
+        for sample in [Err(CpuIpcError::ReadError), Err(CpuIpcError::NotCreated)] {
+            let (mut coordinator, _clock, mut ports) = setup(Config::default());
+            ports.cpu_sample = sample;
+            let rx = connect(&mut coordinator, &mut ports, 1);
+            let _ = recv(&rx);
+            send_command(
+                &mut coordinator,
+                &mut ports,
+                1,
+                2,
+                UiCommand::ActivateCpuHelper,
+            );
+            let _ = recv(&rx);
+            coordinator.handle_event(
+                BackendEvent::HelperFinished {
+                    action: HelperAction::Activate,
+                    exit_code: 0,
+                },
+                &mut ports,
+            );
+            let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+                panic!("Snapshot");
+            };
+            match snapshot.helper {
+                HelperStatus::Error { code, message } => {
+                    assert_eq!(code, 5);
+                    assert!(message.contains("Reinicie o Windows"), "{message}");
+                }
+                other => panic!("esperado Error 5, veio {other:?}"),
+            }
+            let UiServerMessage::CommandResult { result, .. } = recv(&rx) else {
+                panic!("CommandResult");
+            };
+            assert_eq!(result, Ok(UiValue::None));
+            assert_eq!(ports.sensor_refresh_calls, 1);
+        }
+    }
+
+    #[test]
+    fn helper_exit_errors_publish_status_and_reply_internal_or_cancelled() {
+        for code in [2, 3, 4, 5, 6, 11, 1223, -1, -2, 1] {
+            let (mut coordinator, _clock, mut ports) = setup(Config::default());
+            let rx = connect(&mut coordinator, &mut ports, 1);
+            let _ = recv(&rx);
+            send_command(
+                &mut coordinator,
+                &mut ports,
+                1,
+                1,
+                UiCommand::ActivateCpuHelper,
+            );
+            let _ = recv(&rx);
+            coordinator.handle_event(
+                BackendEvent::HelperFinished {
+                    action: HelperAction::Activate,
+                    exit_code: code,
+                },
+                &mut ports,
+            );
+            let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+                panic!("Snapshot");
+            };
+            assert_eq!(snapshot.helper, exit_code_to_status(code), "código {code}");
+            let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+                panic!("CommandResult");
+            };
+            assert_eq!(id, 1);
+            let error = result.unwrap_err();
+            assert_eq!(error.code, UiErrorCode::Internal, "código {code}");
+            assert_eq!(error.message, exit_code_message(code), "código {code}");
+            assert_eq!(ports.sensor_refresh_calls, 0, "código {code}");
+            assert!(coordinator.pending_helper.is_none());
+            if code == 1223 {
+                assert_eq!(coordinator.helper, HelperStatus::Cancelled);
+            }
+        }
+    }
+
+    #[test]
+    fn remove_helper_marks_removing_and_sets_not_installed_on_code_10() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+        coordinator.handle_event(BackendEvent::Sensors(sensor_update(45.0, 52.0)), &mut ports);
+        let _ = recv(&rx); // Snapshot Active
+        assert!(matches!(coordinator.helper, HelperStatus::Active { .. }));
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            20,
+            UiCommand::RemoveCpuHelper,
+        );
+        assert_eq!(ports.launched_helpers, vec![HelperAction::Remove]);
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot Removing");
+        };
+        assert_eq!(snapshot.helper, HelperStatus::Removing);
+        assert!(rx.try_recv().is_err());
+
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Remove,
+                exit_code: 10,
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot NotInstalled");
+        };
+        assert_eq!(snapshot.helper, HelperStatus::NotInstalled);
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("CommandResult");
+        };
+        assert_eq!(id, 20);
+        assert_eq!(result, Ok(UiValue::None));
+        assert_eq!(ports.sensor_refresh_calls, 1);
+    }
+
+    #[test]
+    fn helper_requests_are_busy_while_pending_and_noop_when_already_in_target_state() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        // NotInstalled + Remove = Ok sem iniciar processo.
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            1,
+            UiCommand::RemoveCpuHelper,
+        );
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("CommandResult no-op");
+        };
+        assert_eq!(id, 1);
+        assert_eq!(result, Ok(UiValue::None));
+        assert!(ports.launched_helpers.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        // Instalação pendente: Activate ou Remove = Busy, sem novo lançamento.
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            2,
+            UiCommand::ActivateCpuHelper,
+        );
+        let _ = recv(&rx); // Snapshot Installing
+        assert_eq!(ports.launched_helpers, vec![HelperAction::Activate]);
+        for (id, command) in [
+            (3, UiCommand::ActivateCpuHelper),
+            (4, UiCommand::RemoveCpuHelper),
+        ] {
+            send_command(&mut coordinator, &mut ports, 1, id, command);
+            let UiServerMessage::CommandResult { id: got, result } = recv(&rx) else {
+                panic!("CommandResult Busy");
+            };
+            assert_eq!(got, id);
+            assert_eq!(result.unwrap_err().code, UiErrorCode::Busy);
+        }
+        assert_eq!(ports.launched_helpers, vec![HelperAction::Activate]);
+
+        ports.cpu_sample = Ok(CpuReading {
+            temp_c: 52.0,
+            at_unix_ms: 1_000_000,
+        });
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Activate,
+                exit_code: 0,
+            },
+            &mut ports,
+        );
+        let _ = recv(&rx); // Snapshot Active
+        let _ = recv(&rx); // CommandResult
+        assert!(matches!(coordinator.helper, HelperStatus::Active { .. }));
+
+        // Active + Activate = Ok sem novo processo nem snapshot.
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            5,
+            UiCommand::ActivateCpuHelper,
+        );
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("CommandResult no-op ativo");
+        };
+        assert_eq!(id, 5);
+        assert_eq!(result, Ok(UiValue::None));
+        assert_eq!(ports.launched_helpers, vec![HelperAction::Activate]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn helper_finish_after_disconnect_updates_state_and_stale_events_are_ignored() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        // Evento sem operação pendente é ignorado.
+        let snapshots_before = ports
+            .control_msgs
+            .iter()
+            .filter(|msg| matches!(msg, ControlMsg::Snapshot(_)))
+            .count();
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Activate,
+                exit_code: 0,
+            },
+            &mut ports,
+        );
+        assert_eq!(coordinator.helper, HelperStatus::NotInstalled);
+        let snapshots_after = ports
+            .control_msgs
+            .iter()
+            .filter(|msg| matches!(msg, ControlMsg::Snapshot(_)))
+            .count();
+        assert_eq!(snapshots_before, snapshots_after);
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            30,
+            UiCommand::ActivateCpuHelper,
+        );
+        let _ = recv(&rx); // Snapshot Installing
+        // Evento de ação diferente não conclui a instalação pendente.
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Remove,
+                exit_code: 10,
+            },
+            &mut ports,
+        );
+        assert_eq!(coordinator.helper, HelperStatus::Installing);
+        assert!(coordinator.pending_helper.is_some());
+
+        coordinator.handle_event(
+            BackendEvent::Panel(PanelEvent::Disconnected { conn_id: 1 }),
+            &mut ports,
+        );
+        ports.cpu_sample = Ok(CpuReading {
+            temp_c: 55.0,
+            at_unix_ms: 2_000,
+        });
+        coordinator.handle_event(
+            BackendEvent::HelperFinished {
+                action: HelperAction::Activate,
+                exit_code: 0,
+            },
+            &mut ports,
+        );
+        assert_eq!(
+            coordinator.helper,
+            HelperStatus::Active {
+                temp_c: 55.0,
+                at_unix_ms: 2_000
+            }
+        );
+        assert_eq!(ports.sensor_refresh_calls, 1);
+        assert!(coordinator.pending_helper.is_none());
+
+        let rx2 = connect(&mut coordinator, &mut ports, 2);
+        let UiServerMessage::Welcome { snapshot, .. } = recv(&rx2) else {
+            panic!("Welcome");
+        };
+        assert_eq!(
+            snapshot.helper,
+            HelperStatus::Active {
+                temp_c: 55.0,
+                at_unix_ms: 2_000
             }
         );
     }

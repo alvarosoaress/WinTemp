@@ -474,22 +474,33 @@ fn module_file_name(vendor: CpuVendor) -> &'static str {
     }
 }
 
-/// Lê o módulo ao lado do executável (instalação) ou em `helper/pawnio` (dev).
+/// Ordem de procura dos módulos: `pawnio\` ao lado do executável (instalação
+/// em `%ProgramFiles%\Monitor de Barra\cpu-helper`), ao lado direto (pacote
+/// portátil), `..\..\helper\pawnio` (dev em `target\debug`) e `helper\pawnio`.
+fn module_candidates(exe_dir: &Path, file_name: &str) -> Vec<PathBuf> {
+    vec![
+        exe_dir.join("pawnio").join(file_name),
+        exe_dir.join(file_name),
+        exe_dir
+            .join("..")
+            .join("..")
+            .join("helper")
+            .join("pawnio")
+            .join(file_name),
+        Path::new("helper").join("pawnio").join(file_name),
+    ]
+}
+
+/// Lê o módulo da subpasta `pawnio\` (instalação), do lado do executável ou de `helper/pawnio` (dev).
 fn read_module(file_name: &str) -> Result<Vec<u8>, CpuReadError> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join(file_name));
-        candidates.push(
-            dir.join("..")
-                .join("..")
-                .join("helper")
-                .join("pawnio")
-                .join(file_name),
-        );
+        candidates.extend(module_candidates(dir, file_name));
+    } else {
+        candidates.push(Path::new("helper").join("pawnio").join(file_name));
     }
-    candidates.push(Path::new("helper").join("pawnio").join(file_name));
 
     for candidate in &candidates {
         if let Ok(bytes) = fs::read(candidate)
@@ -548,6 +559,26 @@ pub fn read_cpu_temp() -> Result<(f32, CpuVendor), CpuReadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_candidates_prefer_installed_pawnio_subfolder() {
+        let exe_dir = Path::new(r"C:\Program Files\Monitor de Barra\cpu-helper");
+        let candidates = module_candidates(exe_dir, "AMDFamily17.bin");
+        assert_eq!(
+            candidates[0],
+            exe_dir.join("pawnio").join("AMDFamily17.bin"),
+            "instalação em cpu-helper usa a subpasta pawnio"
+        );
+        assert!(candidates.contains(&exe_dir.join("AMDFamily17.bin")));
+        assert!(candidates.iter().any(|path| {
+            path.ends_with(Path::new("helper").join("pawnio").join("AMDFamily17.bin"))
+        }));
+        assert!(
+            candidates
+                .iter()
+                .any(|path| path == &Path::new("helper").join("pawnio").join("AMDFamily17.bin"))
+        );
+    }
 
     #[test]
     fn ioctl_codes_match_pawnio_protocol() {

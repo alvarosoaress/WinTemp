@@ -4,6 +4,7 @@
 //! Este módulo não acessa Windows, rede nem disco.
 
 use monitor_core::config::{Config, ConfigError, LocationSetting, Place, PlaceSource, RefreshKind};
+use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{
     IconKind, IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState,
     UNAVAILABLE_TEXT, UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
@@ -74,6 +75,57 @@ pub enum ConfigChange {
     OpenExternal { url: String },
     /// Abrir a pasta de logs.
     OpenLogs,
+    /// Ativar ou remover o auxiliar de CPU (o coordenador decide pelo estado atual).
+    Helper(HelperAction),
+}
+
+/// Operação pedida para o auxiliar de CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperAction {
+    Activate,
+    Remove,
+}
+
+/// Decisão pura para um pedido de ativar/remover o auxiliar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperRequestOutcome {
+    /// Já existe uma instalação/remoção em andamento.
+    Busy,
+    /// O auxiliar já está no estado pedido; nada a fazer.
+    NoOp,
+    /// Disparar o processo elevado.
+    Start(HelperAction),
+}
+
+/// Decide o que fazer com `ActivateCpuHelper`/`RemoveCpuHelper` conforme o estado atual.
+///
+/// `Installing`/`Removing` bloqueiam com `Busy`; `Active` + ativar e
+/// `NotInstalled` + remover são `NoOp`; o resto inicia a operação.
+pub fn plan_helper_request(current: &HelperStatus, action: HelperAction) -> HelperRequestOutcome {
+    if matches!(current, HelperStatus::Installing | HelperStatus::Removing) {
+        return HelperRequestOutcome::Busy;
+    }
+    match (action, current) {
+        (HelperAction::Activate, HelperStatus::Active { .. }) => HelperRequestOutcome::NoOp,
+        (HelperAction::Remove, HelperStatus::NotInstalled) => HelperRequestOutcome::NoOp,
+        _ => HelperRequestOutcome::Start(action),
+    }
+}
+
+/// Converte a leitura única do IPC (feita após `--cpu-setup` sair com 0) em status.
+pub fn helper_status_from_reading(result: Result<CpuReading, CpuIpcError>) -> HelperStatus {
+    match result {
+        Ok(reading) => HelperStatus::Active {
+            temp_c: reading.temp_c,
+            at_unix_ms: reading.at_unix_ms,
+        },
+        Err(CpuIpcError::UnsupportedCpu) => HelperStatus::UnsupportedCpu,
+        Err(CpuIpcError::DriverMissing) => HelperStatus::DriverMissing,
+        Err(_) => HelperStatus::Error {
+            code: crate::setup_cpu::EXIT_NO_READING,
+            message: crate::setup_cpu::exit_code_message(crate::setup_cpu::EXIT_NO_READING),
+        },
+    }
 }
 
 /// Diz se uma URL está na allowlist exata de links externos.
@@ -315,10 +367,8 @@ pub fn validate_command(
             }
         }
         UiCommand::OpenLogs => Ok(ConfigChange::OpenLogs),
-        UiCommand::ActivateCpuHelper | UiCommand::RemoveCpuHelper => Err(UiError::new(
-            UiErrorCode::NotReady,
-            "O auxiliar de CPU estará disponível em breve",
-        )),
+        UiCommand::ActivateCpuHelper => Ok(ConfigChange::Helper(HelperAction::Activate)),
+        UiCommand::RemoveCpuHelper => Ok(ConfigChange::Helper(HelperAction::Remove)),
     }
 }
 
@@ -1143,11 +1193,110 @@ mod tests {
     }
 
     #[test]
-    fn cpu_helper_commands_return_not_ready() {
+    fn cpu_helper_commands_validate_to_helper_actions() {
         let config = Config::default();
-        for command in [UiCommand::ActivateCpuHelper, UiCommand::RemoveCpuHelper] {
-            let error = validate_command(&config, &command, 0, None).unwrap_err();
-            assert_eq!(error.code, UiErrorCode::NotReady, "{command:?}");
+        assert_eq!(
+            validate_command(&config, &UiCommand::ActivateCpuHelper, 0, None).unwrap(),
+            ConfigChange::Helper(HelperAction::Activate)
+        );
+        assert_eq!(
+            validate_command(&config, &UiCommand::RemoveCpuHelper, 0, None).unwrap(),
+            ConfigChange::Helper(HelperAction::Remove)
+        );
+    }
+
+    #[test]
+    fn plan_helper_request_handles_busy_noop_and_start() {
+        let active = HelperStatus::Active {
+            temp_c: 52.0,
+            at_unix_ms: 1,
+        };
+        for busy in [HelperStatus::Installing, HelperStatus::Removing] {
+            for action in [HelperAction::Activate, HelperAction::Remove] {
+                assert_eq!(
+                    plan_helper_request(&busy, action),
+                    HelperRequestOutcome::Busy,
+                    "{busy:?} + {action:?}"
+                );
+            }
+        }
+        assert_eq!(
+            plan_helper_request(&active, HelperAction::Activate),
+            HelperRequestOutcome::NoOp
+        );
+        assert_eq!(
+            plan_helper_request(&HelperStatus::NotInstalled, HelperAction::Remove),
+            HelperRequestOutcome::NoOp
+        );
+        assert_eq!(
+            plan_helper_request(&HelperStatus::NotInstalled, HelperAction::Activate),
+            HelperRequestOutcome::Start(HelperAction::Activate)
+        );
+        assert_eq!(
+            plan_helper_request(&active, HelperAction::Remove),
+            HelperRequestOutcome::Start(HelperAction::Remove)
+        );
+        for status in [
+            HelperStatus::DriverMissing,
+            HelperStatus::UnsupportedCpu,
+            HelperStatus::Cancelled,
+            HelperStatus::Error {
+                code: 5,
+                message: "x".to_string(),
+            },
+        ] {
+            assert_eq!(
+                plan_helper_request(&status, HelperAction::Activate),
+                HelperRequestOutcome::Start(HelperAction::Activate),
+                "{status:?}"
+            );
+            assert_eq!(
+                plan_helper_request(&status, HelperAction::Remove),
+                HelperRequestOutcome::Start(HelperAction::Remove),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn helper_status_from_reading_maps_ipc_results() {
+        let reading = CpuReading {
+            temp_c: 52.5,
+            at_unix_ms: 1_234,
+        };
+        assert_eq!(
+            helper_status_from_reading(Ok(reading)),
+            HelperStatus::Active {
+                temp_c: 52.5,
+                at_unix_ms: 1_234
+            }
+        );
+        assert_eq!(
+            helper_status_from_reading(Err(CpuIpcError::UnsupportedCpu)),
+            HelperStatus::UnsupportedCpu
+        );
+        assert_eq!(
+            helper_status_from_reading(Err(CpuIpcError::DriverMissing)),
+            HelperStatus::DriverMissing
+        );
+        for error in [
+            CpuIpcError::ReadError,
+            CpuIpcError::NotCreated,
+            CpuIpcError::Stale,
+            CpuIpcError::Torn,
+            CpuIpcError::BadMagic,
+            CpuIpcError::BadVersion,
+        ] {
+            match helper_status_from_reading(Err(error)) {
+                HelperStatus::Error { code, message } => {
+                    assert_eq!(code, 5, "{error:?}");
+                    assert!(
+                        message.contains("Reinicie o Windows"),
+                        "{error:?}: {message}"
+                    );
+                }
+                other => panic!("{error:?}: esperado Error 5, veio {other:?}"),
+            }
         }
     }
 
