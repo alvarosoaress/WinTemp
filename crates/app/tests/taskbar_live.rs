@@ -3,20 +3,27 @@
 //! Rodam só com `--ignored`; não alteram nada do sistema (só criam a janela filha e
 //! a destroem no fim).
 
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use monitor_core::domain::{
     IconKind, IndicatorKind, IndicatorState, IndicatorView, PlacementMode, WeatherIcon,
 };
+use monitor_de_barra::platform::taskbar::host::HOST_CLASS;
 use monitor_de_barra::platform::taskbar::strip::STRIP_CLASS;
 use monitor_de_barra::platform::taskbar::{TaskbarEvent, TaskbarHandle};
 use monitor_de_barra::render::StripModel;
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetParent, IsWindowVisible,
+    EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetParent, GetWindowRect,
+    IsWindowVisible, PostMessageW, SetCursorPos, WM_CLOSE, WM_RBUTTONUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
+
+/// Os testes ao vivo compartilham a mesma barra de tarefas: rodam um por vez.
+static LIVE_LOCK: Mutex<()> = Mutex::new(());
 
 fn model() -> StripModel {
     StripModel::new(vec![
@@ -117,6 +124,57 @@ fn monitor_top_windows() -> Vec<String> {
     scan.classes
 }
 
+fn wait_until(timeout: Duration, predicate: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if predicate() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn visible_strip(taskbar: HWND) -> Option<HWND> {
+    strip_children(taskbar)
+        .into_iter()
+        .find(|(_, visible)| *visible)
+        .map(|(hwnd, _)| hwnd)
+}
+
+/// O evento `PlacementChanged` sai antes de `ShowWindow`/`UpdateLayeredWindow` no mesmo
+/// ciclo; o teste espera a janela ficar visível em vez de conferir no mesmo instante.
+fn wait_visible_strip(taskbar: HWND) -> HWND {
+    assert!(
+        wait_until(Duration::from_millis(800), || visible_strip(taskbar)
+            .is_some()),
+        "faixa não ficou visível a tempo: {:?}",
+        strip_children(taskbar)
+    );
+    visible_strip(taskbar).expect("faixa visível")
+}
+
+/// Abre o menu de contexto da faixa postando WM_RBUTTONUP com o cursor sobre ela.
+fn open_context_menu(strip: HWND) {
+    let mut rect = RECT::default();
+    assert!(
+        unsafe { GetWindowRect(strip, &mut rect) }.is_ok(),
+        "GetWindowRect da faixa falhou"
+    );
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    let _ = unsafe { SetCursorPos(cx, cy) };
+    let posted = unsafe { PostMessageW(Some(strip), WM_RBUTTONUP, WPARAM(0), LPARAM(0)) };
+    assert!(
+        posted.is_ok(),
+        "PostMessageW(WM_RBUTTONUP) falhou: {posted:?}"
+    );
+    // Dá tempo de o laço modal do menu começar na thread da barra.
+    thread::sleep(Duration::from_millis(350));
+}
+
 fn wait_event(
     receiver: &Receiver<TaskbarEvent>,
     timeout: Duration,
@@ -139,6 +197,9 @@ fn wait_event(
 #[test]
 #[ignore = "usa a barra de tarefas real; rodar com --ignored"]
 fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
+    let _serial = LIVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let taskbar = taskbar().expect("Shell_TrayWnd deveria existir");
     assert!(
         strip_children(taskbar).is_empty(),
@@ -156,6 +217,7 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
     assert!(first.is_some(), "faixa não apareceu em 8 s");
     println!("PlacementChanged(Full) em {:?}", started.elapsed());
 
+    let strip = wait_visible_strip(taskbar);
     let children = strip_children(taskbar);
     assert_eq!(
         children.len(),
@@ -176,8 +238,11 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
     );
     println!("TrayOnly -> Hidden em {:?}", tray_requested.elapsed());
     assert!(
-        strip_children(taskbar).iter().all(|(_, visible)| !visible),
-        "faixa deveria estar oculta"
+        wait_until(Duration::from_millis(800), || {
+            strip_children(taskbar).iter().all(|(_, visible)| !visible)
+        }),
+        "faixa deveria estar oculta: {:?}",
+        strip_children(taskbar)
     );
 
     // Soltar o TrayOnly volta pela histerese: 3 snapshots em pelo menos 10 s, com o
@@ -195,14 +260,21 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
         "recuperação não pode ser mais rápida que 10 s: {recovery:?}"
     );
     assert!(
-        strip_children(taskbar).iter().any(|(_, visible)| *visible),
-        "faixa deveria estar visível de novo"
+        wait_until(Duration::from_millis(800), || {
+            strip_children(taskbar).iter().any(|(_, visible)| *visible)
+        }),
+        "faixa deveria estar visível de novo: {:?}",
+        strip_children(taskbar)
+    );
+    assert_eq!(
+        strip_children(taskbar).first().map(|(hwnd, _)| *hwnd),
+        Some(strip)
     );
 
     // Atualizar o modelo e acordar o probe não duplica a janela.
     handle.set_model(model());
     handle.refresh_probe();
-    std::thread::sleep(Duration::from_millis(400));
+    thread::sleep(Duration::from_millis(400));
     assert_eq!(
         strip_children(taskbar).len(),
         1,
@@ -220,5 +292,90 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
         monitor_top_windows().is_empty(),
         "shutdown deixou janelas MonitorDeBarra.*: {:?}",
         monitor_top_windows()
+    );
+}
+
+/// Regressão do achado 2: `WM_CLOSE` (ex.: taskkill gracioso) e `Shutdown` do coordenador
+/// com o menu de contexto aberto não podem liberar o `HostState` durante o laço modal de
+/// `TrackPopupMenuEx`. O encerramento é adiado, o menu é encerrado com `EndMenu`, a janela
+/// oculta é destruída depois e nenhuma janela sobra.
+#[test]
+#[ignore = "usa a barra de tarefas real; rodar com --ignored"]
+fn live_close_and_shutdown_during_open_menu_stay_safe() {
+    let _serial = LIVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let taskbar = taskbar().expect("Shell_TrayWnd deveria existir");
+    assert!(strip_children(taskbar).is_empty(), "já existe faixa aberta");
+
+    // Cenário 1: WM_CLOSE na janela oculta enquanto o menu modal está aberto.
+    let (sender, receiver) = mpsc::channel();
+    let mut handle = TaskbarHandle::spawn(sender);
+    handle.set_model(model());
+    assert!(
+        wait_event(&receiver, Duration::from_secs(8), |event| matches!(
+            event,
+            TaskbarEvent::PlacementChanged(PlacementMode::Full)
+        ))
+        .is_some(),
+        "faixa não apareceu antes do cenário de WM_CLOSE"
+    );
+    let strip = wait_visible_strip(taskbar);
+    open_context_menu(strip);
+    let host = unsafe { FindWindowW(w!("MonitorDeBarra.Host"), PCWSTR::null()) }
+        .expect("janela oculta MonitorDeBarra.Host");
+    assert_eq!(class_of(host), HOST_CLASS);
+    let posted = unsafe { PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    assert!(posted.is_ok(), "PostMessageW(WM_CLOSE) falhou: {posted:?}");
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            monitor_top_windows().is_empty() && strip_children(taskbar).is_empty()
+        }),
+        "WM_CLOSE com menu aberto não encerrou em 3 s: top={:?} strip={:?}",
+        monitor_top_windows(),
+        strip_children(taskbar)
+    );
+    println!("WM_CLOSE com menu aberto encerrou sem travar");
+    handle.shutdown();
+    assert!(monitor_top_windows().is_empty());
+
+    // Cenário 2: Shutdown do coordenador (TaskbarHandle::shutdown de outra thread) com o
+    // menu aberto: precisa retornar rápido, sem esperar o usuário fechar o menu.
+    let (sender2, receiver2) = mpsc::channel();
+    let mut handle2 = TaskbarHandle::spawn(sender2);
+    handle2.set_model(model());
+    assert!(
+        wait_event(&receiver2, Duration::from_secs(8), |event| matches!(
+            event,
+            TaskbarEvent::PlacementChanged(PlacementMode::Full)
+        ))
+        .is_some(),
+        "faixa não apareceu antes do cenário de Shutdown"
+    );
+    let strip2 = wait_visible_strip(taskbar);
+    open_context_menu(strip2);
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let starter = Instant::now();
+    let joiner = thread::spawn(move || {
+        handle2.shutdown();
+        let _ = finished_tx.send(());
+    });
+    let returned = finished_rx.recv_timeout(Duration::from_secs(3));
+    assert!(
+        returned.is_ok(),
+        "shutdown com menu aberto não retornou em 3 s"
+    );
+    joiner.join().expect("thread de shutdown entrou em pânico");
+    println!(
+        "Shutdown com menu aberto retornou em {:?}",
+        starter.elapsed()
+    );
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            monitor_top_windows().is_empty() && strip_children(taskbar).is_empty()
+        }),
+        "Shutdown com menu aberto deixou janelas: top={:?} strip={:?}",
+        monitor_top_windows(),
+        strip_children(taskbar)
     );
 }

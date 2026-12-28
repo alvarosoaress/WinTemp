@@ -31,8 +31,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW, MSG,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, GWLP_USERDATA,
+    GetMessageW, GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW, MSG,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
@@ -198,6 +198,211 @@ fn post_command_message(host_hwnd: isize) {
     }
 }
 
+/// Identidade de um snapshot de geometria: cada leitura do worker tem `captured_at`
+/// próprio, então o par com o HWND da barra distingue snapshots mesmo se a geometria
+/// for idêntica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnapshotKey {
+    captured_at: Instant,
+    taskbar: isize,
+}
+
+/// Decisão da histerese num ciclo de avaliação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GateOutput {
+    mode: PlacementMode,
+    changed: bool,
+    placement: Option<Placement>,
+}
+
+/// Máquina pura da histerese da faixa (sem Win32, testável).
+///
+/// Regras:
+/// - `PlacementStabilizer::update` só é chamado para um snapshot novo (identidade
+///   `SnapshotKey` diferente do último contabilizado); ticks de 1 s e reavaliações do
+///   mesmo snapshot não incrementam contagem nem adiantam o relógio de Hidden.
+/// - Sem snapshot fresco (candidato `None`), a histerese não é alimentada; a faixa
+///   visível só cai para `Hidden` após 3 s contínuos sem posição válida.
+/// - O primeiro snapshot fresco depois do arranque ou de troca de barra (`force_next`)
+///   vale na hora, inclusive se for `Hidden`.
+struct PlacementGate {
+    stabilizer: PlacementStabilizer,
+    mode: PlacementMode,
+    reported: PlacementMode,
+    force_next: bool,
+    last_fed: Option<SnapshotKey>,
+    no_position_since: Option<u64>,
+}
+
+impl PlacementGate {
+    fn new() -> Self {
+        Self {
+            stabilizer: PlacementStabilizer::new(PlacementMode::Hidden),
+            mode: PlacementMode::Hidden,
+            reported: PlacementMode::Hidden,
+            force_next: true,
+            last_fed: None,
+            no_position_since: None,
+        }
+    }
+
+    /// `TrayOnly`: força `Hidden` na hora e zera os acumuladores; não mexe em `force_next`.
+    fn force_hidden(&mut self) -> GateOutput {
+        self.stabilizer.force(PlacementMode::Hidden);
+        self.mode = PlacementMode::Hidden;
+        self.no_position_since = None;
+        let changed = self.reported != PlacementMode::Hidden;
+        if changed {
+            self.reported = PlacementMode::Hidden;
+        }
+        GateOutput {
+            mode: PlacementMode::Hidden,
+            changed,
+            placement: None,
+        }
+    }
+
+    /// Solta o forçamento do arranque/troca de barra: a histerese normal volta a valer.
+    fn clear_force_next(&mut self) {
+        self.force_next = false;
+    }
+
+    /// Troca de barra (`TaskbarCreated` ou HWND novo): zera geometria, histerese e
+    /// identidade do último snapshot; o próximo snapshot fresco posiciona na hora.
+    fn reset_for_taskbar_change(&mut self) -> GateOutput {
+        self.stabilizer.force(PlacementMode::Hidden);
+        self.mode = PlacementMode::Hidden;
+        self.no_position_since = None;
+        self.last_fed = None;
+        self.force_next = true;
+        let changed = self.reported != PlacementMode::Hidden;
+        if changed {
+            self.reported = PlacementMode::Hidden;
+        }
+        GateOutput {
+            mode: PlacementMode::Hidden,
+            changed,
+            placement: None,
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        now_ms: u64,
+        tray_only: bool,
+        candidate: Option<(Placement, SnapshotKey)>,
+    ) -> GateOutput {
+        if tray_only {
+            return self.force_hidden();
+        }
+        let mode = match candidate {
+            Some((placement, key)) => {
+                self.no_position_since = None;
+                if self.last_fed == Some(key) {
+                    // Mesmo snapshot já contabilizado: não alimenta a histerese de novo.
+                    self.mode
+                } else {
+                    self.last_fed = Some(key);
+                    if self.force_next {
+                        self.force_next = false;
+                        self.stabilizer.force(placement.mode);
+                        placement.mode
+                    } else {
+                        self.stabilizer.update(now_ms, placement.mode)
+                    }
+                }
+            }
+            None => {
+                // Sem snapshot fresco: não alimenta a histerese com um Hidden falso (o
+                // probe em fallback roda a cada 5 s e o snapshot vale 4 s; um Hidden falso
+                // zeraria a contagem de recuperação a cada ciclo). Só esconde após 3 s
+                // contínuos sem posição válida.
+                let since = *self.no_position_since.get_or_insert(now_ms);
+                if self.mode != PlacementMode::Hidden
+                    && now_ms.saturating_sub(since) >= NO_POSITION_HIDE_MS
+                {
+                    self.stabilizer.force(PlacementMode::Hidden);
+                    PlacementMode::Hidden
+                } else {
+                    self.mode
+                }
+            }
+        };
+
+        let changed = mode != self.reported;
+        if changed {
+            self.reported = mode;
+        }
+        self.mode = mode;
+        let placement = match candidate {
+            Some((placement, _)) if mode != PlacementMode::Hidden && placement.mode == mode => {
+                Some(placement)
+            }
+            _ => None,
+        };
+        GateOutput {
+            mode,
+            changed,
+            placement,
+        }
+    }
+}
+
+/// Decisão sobre um pedido de encerramento da janela oculta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownDecision {
+    /// Não há menu modal aberto: pode destruir a janela agora.
+    DestroyNow,
+    /// Há `TrackPopupMenuEx` em andamento na pilha: adiar a destruição e encerrar o menu.
+    DeferAndEndMenu,
+}
+
+/// Guarda de vida útil do `HostState` durante o laço modal do menu de contexto.
+///
+/// `TrackPopupMenuEx` despacha mensagens da thread (inclusive `WM_CLOSE` e
+/// `WM_APP_COMMAND(Shutdown)`) antes de retornar. Destruir a janela oculta nesse meio
+/// liberaria o `HostState` que `strip_proc` ainda vai usar ao voltar do menu. Enquanto
+/// `depth > 0`, o encerramento é adiado (`pending_shutdown`) e só vira destruição quando
+/// o último nível modal retorna.
+#[derive(Debug, Default)]
+struct ModalState {
+    depth: u32,
+    pending_shutdown: bool,
+}
+
+impl ModalState {
+    fn enter(&mut self) {
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    fn request_shutdown(&mut self) -> ShutdownDecision {
+        if self.depth > 0 {
+            self.pending_shutdown = true;
+            ShutdownDecision::DeferAndEndMenu
+        } else {
+            ShutdownDecision::DestroyNow
+        }
+    }
+
+    #[cfg(test)]
+    fn is_pending(&self) -> bool {
+        self.pending_shutdown
+    }
+
+    /// Sai de um nível modal; devolve `true` quando o último nível retornou com um
+    /// encerramento adiado pendente (quem chama deve destruir a janela depois de soltar
+    /// o estado).
+    fn leave(&mut self) -> bool {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 && self.pending_shutdown {
+            self.pending_shutdown = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(crate) struct HostState {
     host: HWND,
     commands: Receiver<HostCommand>,
@@ -214,15 +419,12 @@ pub(crate) struct HostState {
     scale: f32,
     measured: Option<(Size, Size)>,
     layout: Option<StripLayout>,
-    stabilizer: PlacementStabilizer,
+    gate: PlacementGate,
     mode: PlacementMode,
-    reported: PlacementMode,
     placement: Placement,
     has_placement: bool,
     tray_only: bool,
-    force_next: bool,
-    /// Início do período contínuo sem snapshot fresco (para esconder após 3 s).
-    no_position_since: Option<u64>,
+    modal: ModalState,
     started: Instant,
     hovered: Option<usize>,
     hovered_kind: Option<IndicatorKind>,
@@ -361,16 +563,12 @@ fn host_thread(
         scale: 1.0,
         measured: None,
         layout: None,
-        stabilizer: PlacementStabilizer::new(PlacementMode::Hidden),
+        gate: PlacementGate::new(),
         mode: PlacementMode::Hidden,
-        reported: PlacementMode::Hidden,
         placement: hidden_placement(),
         has_placement: false,
         tray_only: false,
-        // O primeiro snapshot válido posiciona a faixa na hora; a histerese de retorno
-        // (3 snapshots/10 s) vale depois de um Hidden estabilizado.
-        force_next: true,
-        no_position_since: None,
+        modal: ModalState::default(),
         started: Instant::now(),
         hovered: None,
         hovered_kind: None,
@@ -434,11 +632,23 @@ unsafe extern "system" fn host_proc(
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut HostState;
 
     if message == WM_APP_COMMAND {
-        let mut shutdown = false;
-        if let Some(state) = unsafe { ptr.as_mut() } {
-            shutdown = state.drain_commands();
+        let mut destroy_now = false;
+        let mut end_menu = false;
+        if let Some(state) = unsafe { ptr.as_mut() }
+            && state.drain_commands()
+        {
+            match state.modal.request_shutdown() {
+                ShutdownDecision::DestroyNow => destroy_now = true,
+                ShutdownDecision::DeferAndEndMenu => end_menu = true,
+            }
         }
-        if shutdown {
+        // EndMenu/DestroyWindow fora do empréstimo de `state`: podem reentrar na thread.
+        if end_menu {
+            unsafe {
+                let _ = EndMenu();
+            }
+        }
+        if destroy_now {
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -476,8 +686,28 @@ unsafe extern "system" fn host_proc(
         return LRESULT(0);
     }
     if message == WM_CLOSE {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
+        // Com o menu de contexto aberto (laço modal), adia a destruição para não liberar
+        // o `HostState` que `strip_proc` ainda usa ao voltar de `TrackPopupMenuEx`.
+        let mut destroy_now = true;
+        let mut end_menu = false;
+        if let Some(state) = unsafe { ptr.as_mut() } {
+            match state.modal.request_shutdown() {
+                ShutdownDecision::DestroyNow => destroy_now = true,
+                ShutdownDecision::DeferAndEndMenu => {
+                    destroy_now = false;
+                    end_menu = true;
+                }
+            }
+        }
+        if end_menu {
+            unsafe {
+                let _ = EndMenu();
+            }
+        }
+        if destroy_now {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
         }
         return LRESULT(0);
     }
@@ -538,18 +768,36 @@ pub(crate) unsafe fn handle_strip_message(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            // `TrackPopupMenuEx` roda um laço modal que despacha mensagens desta thread
+            // (inclusive WM_CLOSE/Shutdown). `modal.enter()` faz esses pedidos serem
+            // adiados e encerrarem o menu via EndMenu; o `HostState` continua vivo até
+            // `leave()` e só então a janela oculta é destruída, depois de soltar o
+            // empréstimo e sem tocar no estado de novo.
             let owner = match unsafe { state_ptr.as_mut() } {
                 Some(state) => {
                     state.before_context_menu();
+                    state.modal.enter();
                     Some(state.host)
                 }
                 None => None,
             };
-            if let Some(owner) = owner
-                && let Some(event) = strip::show_context_menu(owner)
-                && let Some(state) = unsafe { state_ptr.as_mut() }
-            {
-                state.send_event(event);
+            let event = owner.and_then(strip::show_context_menu);
+            let mut destroy_host: Option<HWND> = None;
+            if let Some(state) = unsafe { state_ptr.as_mut() } {
+                let shutdown_pending = state.modal.leave();
+                if let Some(event) = event
+                    && !shutdown_pending
+                {
+                    state.send_event(event);
+                }
+                if shutdown_pending {
+                    destroy_host = Some(state.host);
+                }
+            }
+            if let Some(host_hwnd) = destroy_host {
+                unsafe {
+                    let _ = DestroyWindow(host_hwnd);
+                }
             }
             LRESULT(0)
         }
@@ -655,10 +903,8 @@ impl HostState {
         self.tray_only = tray_only;
         // O modo manual sempre usa a histerese normal: nem o arranque/troca de barra
         // pode saltar a recuperação de 3 snapshots em 10 s ao soltar o TrayOnly.
-        self.force_next = false;
-        if tray_only {
-            self.stabilizer.force(PlacementMode::Hidden);
-        } else if let Some(probe) = &self.probe {
+        self.gate.clear_force_next();
+        if !tray_only && let Some(probe) = &self.probe {
             // Volta a histerese normal: pede um snapshot já e continua em 5 s até recuperar.
             probe.set_active(false);
             probe.wake();
@@ -754,12 +1000,12 @@ impl HostState {
         }
     }
 
-    /// Colocação candidata a partir do snapshot mais recente.
+    /// Colocação candidata e identidade do snapshot que a produziu.
     ///
     /// `None` = não há snapshot fresco desta barra (ausente, vencido com mais de 4 s,
-    /// de outra barra, ou sem renderizador). `Some(Hidden)` = o snapshot é válido mas a
-    /// geometria não comporta a faixa.
-    fn compute_candidate(&mut self) -> Option<Placement> {
+    /// de outra barra, ou sem renderizador). `Some((placement, key))` = o snapshot é
+    /// válido; o modo `Hidden` pode significar que a geometria não comporta a faixa.
+    fn compute_candidate(&mut self) -> Option<(Placement, SnapshotKey)> {
         let taskbar = self.taskbar?;
         self.refresh_scale(taskbar);
         if self.measured.is_none() {
@@ -792,73 +1038,40 @@ impl HostState {
             orientation: snapshot.orientation,
             snapshot_age_ms: age_ms,
         };
-        Some(place(&input, full, compact, bar_height, self.scale))
+        let placement = place(&input, full, compact, bar_height, self.scale);
+        let key = SnapshotKey {
+            captured_at: snapshot.captured_at,
+            taskbar: snapshot.taskbar,
+        };
+        Some((placement, key))
     }
 
     fn evaluate(&mut self, now_ms: u64) {
-        if self.tray_only {
-            self.stabilizer.force(PlacementMode::Hidden);
-        }
         let candidate = self.compute_candidate();
-        let mode = if self.tray_only {
-            self.no_position_since = None;
-            PlacementMode::Hidden
-        } else {
-            match candidate {
-                Some(placement) => {
-                    self.no_position_since = None;
-                    if self.force_next {
-                        // Arranque ou troca de barra: o primeiro snapshot válido vale na
-                        // hora, inclusive se for Hidden (sem espaço); depois a histerese
-                        // normal governa.
-                        self.force_next = false;
-                        self.stabilizer.force(placement.mode);
-                        placement.mode
-                    } else {
-                        self.stabilizer.update(now_ms, placement.mode)
-                    }
-                }
-                None => {
-                    // Sem snapshot fresco: não alimenta a histerese com um Hidden falso,
-                    // senão o intervalo de 5 s do probe em fallback (> 4 s de validade)
-                    // zeraria a contagem de recuperação a cada ciclo. Só cai para Hidden
-                    // após 3 s contínuos sem posição válida.
-                    let since = *self.no_position_since.get_or_insert(now_ms);
-                    if self.mode != PlacementMode::Hidden
-                        && now_ms.saturating_sub(since) >= NO_POSITION_HIDE_MS
-                    {
-                        self.stabilizer.force(PlacementMode::Hidden);
-                        PlacementMode::Hidden
-                    } else {
-                        self.mode
-                    }
-                }
-            }
-        };
+        let output = self.gate.evaluate(now_ms, self.tray_only, candidate);
 
-        if mode != self.reported {
-            self.reported = mode;
-            self.send_event(TaskbarEvent::PlacementChanged(mode));
+        if output.changed {
+            self.send_event(TaskbarEvent::PlacementChanged(output.mode));
             if let Some(probe) = &self.probe {
-                probe.set_active(matches!(mode, PlacementMode::Full | PlacementMode::Compact));
+                probe.set_active(matches!(
+                    output.mode,
+                    PlacementMode::Full | PlacementMode::Compact
+                ));
             }
         }
-        self.mode = mode;
+        self.mode = output.mode;
 
-        if mode == PlacementMode::Hidden {
+        if output.mode == PlacementMode::Hidden {
             self.placement = hidden_placement();
             self.has_placement = true;
             self.hide_strip_and_tip();
             return;
         }
-        let Some(placement) = candidate else {
-            // Sem posição nova: mantém o que já está na tela até o limite de 3 s acima.
+        let Some(placement) = output.placement else {
+            // Sem snapshot novo ou histerese segurando o modo anterior: mantém o que já
+            // está na tela (o limite de 3 s sem posição é tratado no gate).
             return;
         };
-        if placement.mode != mode {
-            // Histerese segurando o modo anterior: mantém a última posição.
-            return;
-        }
         if !self.has_placement || self.placement != placement {
             self.placement = placement;
             self.has_placement = true;
@@ -1077,15 +1290,12 @@ impl HostState {
             self.send_event(TaskbarEvent::HoverChanged(None));
         }
         self.has_placement = false;
-        self.no_position_since = None;
         self.placement = hidden_placement();
         self.dirty = true;
-        self.stabilizer.force(PlacementMode::Hidden);
-        self.force_next = true;
-        self.mode = PlacementMode::Hidden;
-        if self.reported != PlacementMode::Hidden {
-            self.reported = PlacementMode::Hidden;
-            self.send_event(TaskbarEvent::PlacementChanged(PlacementMode::Hidden));
+        let output = self.gate.reset_for_taskbar_change();
+        self.mode = output.mode;
+        if output.changed {
+            self.send_event(TaskbarEvent::PlacementChanged(output.mode));
         }
         if let Some(probe) = &self.probe {
             probe.set_active(false);
@@ -1287,4 +1497,310 @@ impl HostState {
 /// `IsWindow` com `Option` explícito para legibilidade nas checagens de ciclo de vida.
 unsafe fn is_window_alive(hwnd: HWND) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn full() -> Placement {
+        Placement {
+            x: 100,
+            y: 8,
+            width: 234,
+            height: 32,
+            mode: PlacementMode::Full,
+        }
+    }
+
+    fn compact() -> Placement {
+        Placement {
+            x: 200,
+            y: 8,
+            width: 162,
+            height: 32,
+            mode: PlacementMode::Compact,
+        }
+    }
+
+    fn hidden() -> Placement {
+        hidden_placement()
+    }
+
+    fn key_at(t0: Instant, ms: u64) -> SnapshotKey {
+        SnapshotKey {
+            captured_at: t0 + Duration::from_millis(ms),
+            taskbar: 1,
+        }
+    }
+
+    /// Regressão do achado 1: ticks de 1 s não podem inflar a contagem de snapshots.
+    /// Um ciclo do probe que falha durante a recuperação adia a volta para o 3º snapshot
+    /// distinto; com o comportamento antigo (update a cada tick) o 2º snapshot bastava.
+    #[test]
+    fn recovery_needs_three_distinct_snapshots_and_missing_cycle_does_not_recover_early() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+
+        // Arranque: o primeiro snapshot fresco posiciona na hora.
+        let out = gate.evaluate(0, false, Some((full(), k(0))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(full()));
+
+        // TrayOnly força Hidden; ao soltar, clear_force_next devolve a histerese normal.
+        let out = gate.evaluate(1_000, true, Some((full(), k(1_000))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(out.changed);
+        gate.clear_force_next();
+
+        // Snapshot S1 depois de soltar: 1ª contagem (em 2 000 ms).
+        let out = gate.evaluate(2_000, false, Some((full(), k(2_000))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+
+        // Ticks de 1 s reavaliam o MESMO snapshot: não podem contar nem recuperar.
+        for tick in 1..=4u64 {
+            let out = gate.evaluate(2_000 + tick * 1_000, false, Some((full(), k(2_000))));
+            assert_eq!(
+                out.mode,
+                PlacementMode::Hidden,
+                "tick {tick} com snapshot repetido não pode recuperar"
+            );
+            assert_eq!(out.placement, None);
+        }
+
+        // O ciclo do probe em 7 s falha; o próximo snapshot válido (S2) só chega em 12 s.
+        // Mesmo com 10 s de intervalo, só há 2 snapshots distintos: continua Hidden.
+        let out = gate.evaluate(12_000, false, Some((full(), k(12_000))));
+        assert_eq!(
+            out.mode,
+            PlacementMode::Hidden,
+            "2 snapshots distintos não podem recuperar"
+        );
+        assert_eq!(out.placement, None);
+
+        // Terceiro snapshot distinto (S3) em 17 s fecha a sequência (3 snapshots, 15 s).
+        let out = gate.evaluate(17_000, false, Some((full(), k(17_000))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(full()));
+
+        // Documenta o bug antigo: alimentar o estabilizador a cada tick (mesmo sem
+        // snapshot novo) recuperava já em S2, com apenas 2 snapshots distintos.
+        let mut legacy = PlacementStabilizer::new(PlacementMode::Hidden);
+        for now in [2_000u64, 3_000, 4_000, 5_000, 6_000] {
+            legacy.update(now, PlacementMode::Full);
+        }
+        assert_eq!(
+            legacy.update(12_000, PlacementMode::Full),
+            PlacementMode::Full
+        );
+    }
+
+    /// Sem snapshot fresco, a faixa visível só cai para Hidden após 3 s contínuos; o
+    /// relógio reinicia quando um snapshot novo chega.
+    #[test]
+    fn ticks_without_fresh_snapshot_keep_strip_then_hide_after_three_seconds() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        assert_eq!(
+            gate.evaluate(0, false, Some((full(), k(0)))).mode,
+            PlacementMode::Full
+        );
+
+        let out = gate.evaluate(5_000, false, None);
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+        assert_eq!(gate.evaluate(7_999, false, None).mode, PlacementMode::Full);
+
+        let out = gate.evaluate(8_000, false, None);
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(out.changed);
+        assert_eq!(out.placement, None);
+
+        // Já oculto: ticks sem snapshot não mexem na histerese.
+        let out = gate.evaluate(9_000, false, None);
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+
+        // Um snapshot novo interrompe o relógio de "sem posição".
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        assert_eq!(gate.evaluate(5_000, false, None).mode, PlacementMode::Full);
+        assert_eq!(
+            gate.evaluate(6_000, false, Some((full(), k(6_000)))).mode,
+            PlacementMode::Full
+        );
+        // O primeiro tick sem snapshot depois do snapshot novo (em 9 000 ms) reinicia o
+        // relógio: esconde só em 12 000 ms.
+        assert_eq!(gate.evaluate(9_000, false, None).mode, PlacementMode::Full);
+        assert_eq!(gate.evaluate(11_999, false, None).mode, PlacementMode::Full);
+        assert_eq!(
+            gate.evaluate(12_000, false, None).mode,
+            PlacementMode::Hidden
+        );
+    }
+
+    /// Lacunas sem snapshot entre snapshots válidos não zeram a recuperação: a contagem
+    /// continua valendo 3 snapshots distintos em pelo menos 10 s.
+    #[test]
+    fn absent_snapshot_gap_does_not_reset_recovery() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+        gate.clear_force_next();
+
+        assert_eq!(
+            gate.evaluate(2_000, false, Some((full(), k(2_000)))).mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(4_000, false, None).mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(6_000, false, None).mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(7_000, false, Some((full(), k(7_000)))).mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(9_000, false, None).mode,
+            PlacementMode::Hidden
+        );
+        let out = gate.evaluate(12_000, false, Some((full(), k(12_000))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(out.changed);
+    }
+
+    /// Esconder exige 3 s contínuos de snapshots Hidden distintos; repetir o mesmo
+    /// snapshot não adianta o relógio. Um snapshot de outro modo visível zera a
+    /// recuperação em andamento.
+    #[test]
+    fn duplicate_ticks_do_not_hide_early_and_conflicting_snapshot_resets_recovery() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        assert_eq!(
+            gate.evaluate(0, false, Some((full(), k(0)))).mode,
+            PlacementMode::Full
+        );
+
+        let first_hidden = gate.evaluate(1_000, false, Some((hidden(), k(1_000))));
+        assert_eq!(first_hidden.mode, PlacementMode::Full);
+        assert_eq!(first_hidden.placement, None);
+
+        // Tick com o mesmo snapshot Hidden não conta como novo candidato Hidden.
+        assert_eq!(
+            gate.evaluate(3_500, false, Some((hidden(), k(1_000)))).mode,
+            PlacementMode::Full
+        );
+        let out = gate.evaluate(4_000, false, Some((hidden(), k(4_000))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(out.changed);
+
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+        gate.clear_force_next();
+        assert_eq!(
+            gate.evaluate(2_000, false, Some((full(), k(2_000)))).mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(7_000, false, Some((full(), k(7_000)))).mode,
+            PlacementMode::Hidden
+        );
+        // Compact no meio zera a sequência de Full.
+        assert_eq!(
+            gate.evaluate(8_000, false, Some((compact(), k(8_000))))
+                .mode,
+            PlacementMode::Hidden
+        );
+        assert_eq!(
+            gate.evaluate(12_000, false, Some((compact(), k(12_000))))
+                .mode,
+            PlacementMode::Hidden
+        );
+        let out = gate.evaluate(18_000, false, Some((compact(), k(18_000))));
+        assert_eq!(out.mode, PlacementMode::Compact);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(compact()));
+    }
+
+    /// Troca de barra: força Hidden, emite a mudança e o próximo snapshot fresco vale
+    /// na hora, sem esperar 10 s.
+    #[test]
+    fn reset_for_taskbar_change_forces_hidden_and_forces_first_new_snapshot() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        assert_eq!(
+            gate.evaluate(0, false, Some((full(), k(0)))).mode,
+            PlacementMode::Full
+        );
+
+        let out = gate.reset_for_taskbar_change();
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(out.changed);
+        assert_eq!(out.placement, None);
+
+        let out = gate.evaluate(2_000, false, None);
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+
+        let out = gate.evaluate(3_000, false, Some((compact(), k(3_000))));
+        assert_eq!(out.mode, PlacementMode::Compact);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(compact()));
+    }
+
+    #[test]
+    fn shutdown_outside_menu_destroys_now() {
+        let mut modal = ModalState::default();
+        assert_eq!(modal.request_shutdown(), ShutdownDecision::DestroyNow);
+        assert!(!modal.is_pending());
+    }
+
+    /// Regressão do achado 2: com o menu modal aberto, o encerramento é adiado e só
+    /// vira destruição quando o último nível modal retorna (o `HostState` continua vivo
+    /// durante `TrackPopupMenuEx`).
+    #[test]
+    fn shutdown_inside_menu_defers_until_menu_returns() {
+        let mut modal = ModalState::default();
+        modal.enter();
+        assert_eq!(modal.request_shutdown(), ShutdownDecision::DeferAndEndMenu);
+        assert!(modal.is_pending());
+        // Um segundo pedido durante o mesmo menu continua adiando.
+        assert_eq!(modal.request_shutdown(), ShutdownDecision::DeferAndEndMenu);
+        assert!(modal.is_pending());
+        // O retorno do menu sinaliza a destruição adiada e limpa o pendente.
+        assert!(modal.leave());
+        assert!(!modal.is_pending());
+        // Fora do menu, um novo pedido destrói na hora.
+        assert_eq!(modal.request_shutdown(), ShutdownDecision::DestroyNow);
+    }
+
+    #[test]
+    fn nested_modal_levels_only_destroy_when_last_returns() {
+        let mut modal = ModalState::default();
+        modal.enter();
+        modal.enter();
+        assert_eq!(modal.request_shutdown(), ShutdownDecision::DeferAndEndMenu);
+        assert!(!modal.leave());
+        assert!(modal.is_pending());
+        assert!(modal.leave());
+        assert!(!modal.is_pending());
+        assert!(!modal.leave());
+    }
 }
