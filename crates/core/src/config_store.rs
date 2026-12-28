@@ -453,8 +453,8 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::config::{
-        CURRENT_SCHEMA, Config, ConfigError, FallbackIconMode, LocationSetting, Place, PlaceSource,
-        Theme, TrayMode,
+        CURRENT_SCHEMA, Config, ConfigError, CpuIconChoice, FallbackIconMode, GpuIconChoice,
+        IconConfig, LocationSetting, Place, PlaceSource, Theme, TrayMode, WeatherIconChoice,
     };
     use crate::domain::IndicatorKind;
     use std::fs;
@@ -546,7 +546,33 @@ mod tests {
         cfg.tray.mode = TrayMode::TrayOnly;
         cfg.tray.fallback_icon_mode = FallbackIconMode::Single;
         cfg.startup.with_windows = true;
+        cfg.icons = IconConfig {
+            gpu: GpuIconChoice::Fan,
+            cpu: CpuIconChoice::Circuit,
+            weather: WeatherIconChoice::None,
+        };
         cfg
+    }
+
+    #[test]
+    fn legacy_config_without_icons_loads_defaults_and_resaves() {
+        let dir = TempDir::new();
+        let store = dir.store();
+        fs::write(
+            dir.file("config.json"),
+            r#"{"schema_version":1,"theme":"dark"}"#,
+        )
+        .unwrap();
+
+        let load = store.load();
+        assert_eq!(load.status, LoadStatus::Normal);
+        assert_eq!(load.config.theme, Theme::Dark);
+        assert_eq!(load.config.icons, IconConfig::default());
+
+        store.save(&load.config).unwrap();
+        let text = fs::read_to_string(dir.file("config.json")).unwrap();
+        assert!(text.contains("\"icons\""), "{text}");
+        assert_eq!(store.load().config.icons, IconConfig::default());
     }
 
     #[test]

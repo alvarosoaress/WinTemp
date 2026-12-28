@@ -158,6 +158,13 @@ Threads e responsabilidades:
 
 ## Configuração e início com o Windows
 
+- Ícones: `Config.icons` (`gpu`, `cpu`, `weather`, em `snake_case`) guarda as escolhas
+  (Placa/Ventoinha/Termômetro/Nenhum, Processador/Circuito/Termômetro/Nenhum e
+  Padrão/Nenhum). O coordenador resolve o glifo em `IndicatorView.icon` com
+  `IconConfig::indicator_icon`; a faixa, a prévia, a lista, o cartão de clima e a bandeja
+  consomem o mesmo snapshot. `IconKind::None` não reserva caixa de glifo no layout, não
+  desenha no Direct2D e centraliza o valor no ícone numérico da bandeja. O campo é aditivo
+  e configurações antigas sem `icons` carregam com os padrões.
 - `ConfigStore` grava `config.json` de forma atômica (`config.json.tmp` sincronizado, cópia
   do atual para `config.json.bak`, troca por rename). JSON inválido ou com valores fora das
   faixas é preservado em `config.corrompido-<timestamp>.json` e o app volta aos padrões;
