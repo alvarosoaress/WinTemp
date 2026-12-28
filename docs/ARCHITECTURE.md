@@ -161,11 +161,12 @@ Threads e responsabilidades:
   `PositionChanged { gap_dip: 0 }`, que o coordenador grava. `DisplayChanged` (barra alvo,
   lista de monitores ou `WM_DISPLAYCHANGE`) faz o coordenador republicar o snapshot.
 - `PlacementStabilizer`: `Hidden` só é confirmado após 3 s contínuos de candidato `Hidden`;
-  a volta de `Hidden` para `Full`/`Compact` exige 3 snapshots distintos do mesmo modo
-  cobrindo pelo menos 10 s (qualquer quebra reinicia); `TrayOnly` força `Hidden` e não volta
-  sozinho. `PlacementGate` no host garante que ticks repetidos com o mesmo snapshot não
-  contem como snapshots novos e que ausência de snapshot fresco (> 4 s) esconda a faixa após
-  3 s.
+  a volta automática de `Hidden` para `Full`/`Compact` exige 3 snapshots distintos do mesmo
+  modo cobrindo pelo menos 10 s (qualquer quebra reinicia). `TrayOnly` força `Hidden` e não
+  volta sozinho; ao escolher “Na barra de tarefas”, o host aplica o próximo snapshot fresco
+  na hora (se não houver vão, continua oculto e a histerese automática vale depois).
+  `PlacementGate` no host garante que ticks repetidos com o mesmo snapshot não contem como
+  snapshots novos e que ausência de snapshot fresco (> 4 s) esconda a faixa após 3 s.
 - `reconcile_plan()` na bandeja: faixa visível (`Full`/`Compact`) → só o ícone principal;
   `Hidden`/`TrayOnly` → ícones numéricos por indicador visível ou ícone único (valor mais
   quente); nenhum indicador visível → ícone principal. Trocar o plano remove primeiro os

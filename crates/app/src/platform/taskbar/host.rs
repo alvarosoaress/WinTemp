@@ -167,7 +167,8 @@ impl TaskbarHandle {
     }
 
     /// Modo manual "Ícones da bandeja": `true` força `Hidden` na hora e mantém o
-    /// probe em 5 s; `false` solta a histerese normal.
+    /// probe em 5 s; `false` aplica o próximo snapshot fresco na hora no monitor
+    /// escolhido.
     pub fn set_tray_only(&self, tray_only: bool) {
         self.post(HostCommand::SetTrayOnly(tray_only));
     }
@@ -280,6 +281,13 @@ impl PlacementGate {
     /// Solta o forçamento do arranque/troca de barra: a histerese normal volta a valer.
     fn clear_force_next(&mut self) {
         self.force_next = false;
+    }
+
+    /// Ao sair do modo manual "Ícones da bandeja", o próximo snapshot fresco vale na
+    /// hora, como no arranque ou na troca de barra. Se não houver vão, esse mesmo
+    /// snapshot devolve `Hidden`; a volta automática posterior continua com histerese.
+    fn release_tray_only(&mut self) {
+        self.force_next = true;
     }
 
     /// Troca de barra (`TaskbarCreated` ou HWND novo): zera geometria, histerese e
@@ -1100,13 +1108,18 @@ impl HostState {
             return;
         }
         self.tray_only = tray_only;
-        // O modo manual sempre usa a histerese normal: nem o arranque/troca de barra
-        // pode saltar a recuperação de 3 snapshots em 10 s ao soltar o TrayOnly.
-        self.gate.clear_force_next();
-        if !tray_only && let Some(probe) = &self.probe {
-            // Volta a histerese normal: pede um snapshot já e continua em 5 s até recuperar.
-            probe.set_active(false);
-            probe.wake();
+        if tray_only {
+            // Enquanto o modo manual estiver ativo, a histerese automática não deve
+            // saltar a recuperação caso o host volte a avaliar antes de soltar.
+            self.gate.clear_force_next();
+        } else {
+            // Volta manual: aplica o próximo snapshot fresco na hora, no monitor
+            // escolhido; se o vão sumiu, o candidato Hidden mantém a faixa oculta.
+            self.gate.release_tray_only();
+            if let Some(probe) = &self.probe {
+                probe.set_active(false);
+                probe.wake();
+            }
         }
         let now = self.now_ms();
         self.evaluate(now);
@@ -1888,7 +1901,8 @@ mod tests {
         assert!(out.changed);
         assert_eq!(out.placement, Some(full()));
 
-        // TrayOnly força Hidden; ao soltar, clear_force_next devolve a histerese normal.
+        // TrayOnly força Hidden; com force_next desligado, a recuperação automática
+        // continua exigindo 3 snapshots distintos em pelo menos 10 s.
         let out = gate.evaluate(1_000, true, Some((full(), k(1_000))));
         assert_eq!(out.mode, PlacementMode::Hidden);
         assert!(out.changed);
@@ -1937,6 +1951,71 @@ mod tests {
             legacy.update(12_000, PlacementMode::Full),
             PlacementMode::Full
         );
+    }
+
+    /// Sair do modo manual "Ícones da bandeja" deve aplicar o próximo snapshot fresco
+    /// na hora, sem esperar a histerese de 3 snapshots/10 s da recuperação automática.
+    #[test]
+    fn releasing_tray_only_applies_first_fresh_snapshot_immediately() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        assert_eq!(
+            gate.evaluate(0, false, Some((full(), k(0)))).mode,
+            PlacementMode::Full
+        );
+        let hidden = gate.evaluate(1_000, true, Some((full(), k(1_000))));
+        assert_eq!(hidden.mode, PlacementMode::Hidden);
+        assert!(hidden.changed);
+
+        gate.release_tray_only();
+        let out = gate.evaluate(1_500, false, Some((full(), k(1_500))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(
+            out.changed,
+            "volta manual precisa emitir PlacementChanged(Full)"
+        );
+        assert_eq!(out.placement, Some(full()));
+    }
+
+    #[test]
+    fn releasing_tray_only_with_no_room_stays_hidden_and_keeps_automatic_hysteresis() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+
+        gate.release_tray_only();
+        let out = gate.evaluate(1_500, false, Some((hidden(), k(1_500))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+
+        // O snapshot sem vão consumiu o forçamento; a volta automática continua lenta.
+        let out = gate.evaluate(2_500, false, Some((full(), k(2_500))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+    }
+
+    #[test]
+    fn releasing_tray_only_waits_for_a_new_snapshot_key() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+
+        gate.release_tray_only();
+        // Snapshot repetido do último contabilizado não pode consumir o forçamento.
+        let out = gate.evaluate(1_200, false, Some((full(), k(0))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        let out = gate.evaluate(1_600, false, Some((full(), k(1_600))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(full()));
     }
 
     /// Sem snapshot fresco, a faixa visível só cai para Hidden após 3 s contínuos; o
