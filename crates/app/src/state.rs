@@ -33,6 +33,8 @@ pub const PAWNIO_URL: &str = "https://pawnio.eu/";
 pub const PAWNIO_GITHUB_URL: &str = "https://github.com/namazso/PawnIO";
 /// URL dos módulos do PawnIO no GitHub.
 pub const PAWNIO_MODULES_URL: &str = "https://github.com/namazso/PawnIO.Modules";
+/// Rótulo do link de instalação/ajuda do PawnIO exibido quando o auxiliar precisa dele.
+pub const PAWNIO_ATTRIBUTION: &str = "Instalar PawnIO";
 
 /// Allowlist exata de URLs que o coordenador pode abrir no navegador.
 pub const ALLOWED_URLS: [&str; 7] = [
@@ -101,7 +103,7 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
         helper: input.helper.clone(),
         placement_mode: input.placement_mode,
         first_run: matches!(input.config.weather.location, LocationSetting::Unset),
-        attribution_links: attribution_links(input.weather.place.as_ref()),
+        attribution_links: attribution_links(input.weather.place.as_ref(), input.helper),
         startup_effective: input.startup_effective,
     }
 }
@@ -494,8 +496,17 @@ pub fn weather_ready(
     }
 }
 
-/// Links de atribuição exibidos no painel.
-pub fn attribution_links(place: Option<&Place>) -> Vec<AttributionLink> {
+/// O auxiliar de CPU precisa do link do PawnIO quando o driver falta ou a
+/// instalação/leitura falhou; nos demais estados o link não é aplicável.
+pub fn helper_needs_pawnio_link(helper: &HelperStatus) -> bool {
+    matches!(
+        helper,
+        HelperStatus::DriverMissing | HelperStatus::Error { .. } | HelperStatus::Cancelled
+    )
+}
+
+/// Links de atribuição (e ajuda do PawnIO, quando aplicável) exibidos no painel.
+pub fn attribution_links(place: Option<&Place>, helper: &HelperStatus) -> Vec<AttributionLink> {
     let mut links = vec![
         AttributionLink {
             label: WEATHER_ATTRIBUTION.to_string(),
@@ -514,6 +525,12 @@ pub fn attribution_links(place: Option<&Place>) -> Vec<AttributionLink> {
         links.push(AttributionLink {
             label: IPDATA_ATTRIBUTION.to_string(),
             url: IPDATA_URL.to_string(),
+        });
+    }
+    if helper_needs_pawnio_link(helper) {
+        links.push(AttributionLink {
+            label: PAWNIO_ATTRIBUTION.to_string(),
+            url: PAWNIO_URL.to_string(),
         });
     }
     links
@@ -691,6 +708,96 @@ mod tests {
                 .attribution_links
                 .iter()
                 .any(|link| link.url == IPDATA_URL && link.label == IPDATA_ATTRIBUTION)
+        );
+    }
+
+    #[test]
+    fn attribution_links_include_pawnio_only_for_applicable_helper_states() {
+        let cases: [(HelperStatus, bool); 8] = [
+            (HelperStatus::NotInstalled, false),
+            (HelperStatus::Installing, false),
+            (
+                HelperStatus::Active {
+                    temp_c: 52.0,
+                    at_unix_ms: 1,
+                },
+                false,
+            ),
+            (HelperStatus::Removing, false),
+            (HelperStatus::DriverMissing, true),
+            (HelperStatus::UnsupportedCpu, false),
+            (
+                HelperStatus::Error {
+                    code: 5,
+                    message: "falhou".to_string(),
+                },
+                true,
+            ),
+            (HelperStatus::Cancelled, true),
+        ];
+        for (helper, expected) in cases {
+            let links = attribution_links(None, &helper);
+            let pawnio: Vec<&AttributionLink> =
+                links.iter().filter(|link| link.url == PAWNIO_URL).collect();
+            if expected {
+                assert_eq!(pawnio.len(), 1, "{helper:?}");
+                assert_eq!(pawnio[0].label, PAWNIO_ATTRIBUTION, "{helper:?}");
+                assert!(is_url_allowed(&pawnio[0].url), "{helper:?}");
+            } else {
+                assert!(pawnio.is_empty(), "{helper:?}");
+            }
+            assert!(links.iter().any(|link| link.url == OPEN_METEO_URL));
+        }
+        assert!(!helper_needs_pawnio_link(&HelperStatus::NotInstalled));
+        assert!(helper_needs_pawnio_link(&HelperStatus::DriverMissing));
+    }
+
+    #[test]
+    fn snapshot_carries_pawnio_link_when_helper_is_driver_missing() {
+        let config = Config::default();
+        let readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: ReadingState::Unavailable(UnavailableReason::DriverMissing),
+        };
+        let weather = weather_needs_location();
+        let save_status = SaveStatus::Idle;
+        let load_status = ConfigLoadStatus::Normal;
+        let helper = HelperStatus::DriverMissing;
+        let snapshot = build_snapshot(&AppSnapshotInput {
+            version: "0.1.0",
+            save_status: &save_status,
+            config_load_status: &load_status,
+            config: &config,
+            readings: &readings,
+            weather: &weather,
+            helper: &helper,
+            placement_mode: PlacementMode::Full,
+            startup_effective: false,
+        });
+        assert!(
+            snapshot
+                .attribution_links
+                .iter()
+                .any(|link| { link.url == PAWNIO_URL && link.label == PAWNIO_ATTRIBUTION })
+        );
+
+        let helper = HelperStatus::NotInstalled;
+        let snapshot = build_snapshot(&AppSnapshotInput {
+            version: "0.1.0",
+            save_status: &save_status,
+            config_load_status: &load_status,
+            config: &config,
+            readings: &readings,
+            weather: &weather,
+            helper: &helper,
+            placement_mode: PlacementMode::Full,
+            startup_effective: false,
+        });
+        assert!(
+            snapshot
+                .attribution_links
+                .iter()
+                .all(|link| link.url != PAWNIO_URL)
         );
     }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use monitor_core::ui_ipc::{AppSnapshot, PanelTab};
+use monitor_core::ui_ipc::AppSnapshot;
 use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -359,7 +359,9 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_APP_OPEN_PANEL => {
             if let Some(state) = state(hwnd) {
-                state.panel.open(PanelTab::Panel);
+                // Abertura padrão (início ou segunda instância): sem `--tab`, o
+                // painel escolhe Clima na primeira execução e Painel depois.
+                state.panel.open(None);
             }
             LRESULT(0)
         }

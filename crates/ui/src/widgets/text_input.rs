@@ -2,8 +2,8 @@
 //!
 //! Baseado no exemplo oficial `examples/input.rs` do gpui 0.3.0 (Apache-2.0).
 //! Adaptações: tema do painel, placeholder acessível, eventos `Changed`/`Submitted`,
-//! ação de envio (Enter) e limite de uma linha. Atribuição a registrar em
-//! `THIRD-PARTY-NOTICES.md` na tarefa de documentação final.
+//! ação de envio (Enter) e limite de uma linha. Atribuição registrada em
+//! `THIRD-PARTY-NOTICES.md` (Apache-2.0).
 
 use std::ops::Range;
 

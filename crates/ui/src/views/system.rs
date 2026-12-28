@@ -4,22 +4,18 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, px, relative};
 use monitor_core::config::{FallbackIconMode, Theme, TrayMode};
 use monitor_core::domain::format_temp_full;
-use monitor_core::ui_ipc::{AppSnapshot, AttributionLink, UiCommand};
+use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
-use crate::view_model::{Confirmation, ControlKey, HelperAction, helper_copy};
+use crate::view_model::{
+    Confirmation, ControlKey, HelperAction, helper_copy, is_pawnio_link, pawnio_link,
+};
 use crate::views::{body_text, card, secondary, section_title, temperature_color};
 use crate::widgets::button::{ButtonSize, ButtonVariant, button, link_button};
 use crate::widgets::segmented::{segmented_group, segmented_option};
 use crate::widgets::switch::switch;
 use crate::widgets::{FONT_FAMILY, FONT_SIZE_SECONDARY};
-
-fn pawnio_link(snapshot: &AppSnapshot) -> Option<&AttributionLink> {
-    snapshot.attribution_links.iter().find(|link| {
-        link.url == "https://pawnio.eu/" || link.url == "https://github.com/namazso/PawnIO.Modules"
-    })
-}
 
 #[allow(clippy::too_many_arguments)]
 fn segmented_card_row(
@@ -318,9 +314,7 @@ fn helper_section(
         HelperAction::None => {}
     }
 
-    if copy.show_pawnio_link
-        && let Some(link) = pawnio_link(snapshot)
-    {
+    if let Some(link) = pawnio_link(&snapshot.attribution_links, &snapshot.helper) {
         let key = format!("pawnio-link-{}", link.url);
         let focus = app.handle(format!("focus-{key}"), cx);
         let pending = app
@@ -657,9 +651,11 @@ pub(crate) fn render(
         );
     }
 
+    // O link do PawnIO, quando presente no snapshot, pertence ao cartão da CPU.
     let attribution_links: Vec<AnyElement> = snapshot
         .attribution_links
         .iter()
+        .filter(|link| !is_pawnio_link(link))
         .map(|link| {
             let id = format!("system-link-{}", link.url);
             let focus = app.handle(format!("focus-{id}"), cx);

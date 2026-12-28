@@ -10,8 +10,8 @@ use crate::assets::weather_icon_path;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
-    Confirmation, ControlKey, LocationChoice, WeatherStatus, format_stale_age, place_full_label,
-    place_title, weather_status,
+    Confirmation, ControlKey, LocationChoice, WeatherStatus, format_stale_age, is_pawnio_link,
+    place_full_label, place_title, weather_status,
 };
 use crate::views::panel::format_countdown;
 use crate::views::{card, secondary, section_title, temperature_color};
@@ -680,9 +680,11 @@ fn attribution_links(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    // O link do PawnIO, quando presente no snapshot, pertence ao cartão da CPU.
     let links: Vec<AnyElement> = snapshot
         .attribution_links
         .iter()
+        .filter(|link| !is_pawnio_link(link))
         .map(|link| {
             let id = format!("climate-link-{}", link.url);
             let focus = app.handle(format!("focus-{id}"), cx);

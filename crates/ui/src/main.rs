@@ -44,21 +44,7 @@ fn connect_panel() -> Result<PanelClient, String> {
 }
 
 fn parse_tab() -> Option<PanelTab> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--tab" {
-            if let Some(value) = args.next()
-                && let Some(tab) = PanelTab::from_arg(&value)
-            {
-                return Some(tab);
-            }
-        } else if let Some(value) = arg.strip_prefix("--tab=")
-            && let Some(tab) = PanelTab::from_arg(value)
-        {
-            return Some(tab);
-        }
-    }
-    None
+    monitor_core::ui_ipc::parse_panel_tab_args(std::env::args().skip(1))
 }
 
 fn show_connection_error() {

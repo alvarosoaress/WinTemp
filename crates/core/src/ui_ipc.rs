@@ -49,6 +49,40 @@ impl PanelTab {
             Self::System => "sistema",
         }
     }
+
+    /// Resolve a aba inicial do painel: `--tab` explícito vence; sem ele, a
+    /// primeira execução (localização não definida) abre em Clima e depois em Painel.
+    pub fn resolve_initial(cli_tab: Option<Self>, first_run: bool) -> Self {
+        cli_tab.unwrap_or(if first_run {
+            Self::Climate
+        } else {
+            Self::Panel
+        })
+    }
+}
+
+/// Extrai `--tab` de argumentos de linha de comando (`--tab painel` ou `--tab=painel`).
+pub fn parse_panel_tab_args<I, S>(args: I) -> Option<PanelTab>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let arg = arg.as_ref();
+        if arg == "--tab" {
+            if let Some(value) = args.next()
+                && let Some(tab) = PanelTab::from_arg(value.as_ref())
+            {
+                return Some(tab);
+            }
+        } else if let Some(value) = arg.strip_prefix("--tab=")
+            && let Some(tab) = PanelTab::from_arg(value)
+        {
+            return Some(tab);
+        }
+    }
+    None
 }
 
 /// Primeira mensagem do painel: versão do protocolo, PID do processo do painel e aba inicial.
@@ -558,6 +592,36 @@ mod tests {
         assert_eq!(encoded, "\"climate\"");
         let decoded: PanelTab = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, PanelTab::Climate);
+    }
+
+    #[test]
+    fn panel_tab_args_and_initial_tab_resolution() {
+        assert_eq!(
+            parse_panel_tab_args(["--tab", "clima"]),
+            Some(PanelTab::Climate)
+        );
+        assert_eq!(
+            parse_panel_tab_args(["--tab=painel"]),
+            Some(PanelTab::Panel)
+        );
+        assert_eq!(parse_panel_tab_args(["--other", "x"]), None);
+        assert_eq!(parse_panel_tab_args(["--tab", "invalida"]), None);
+        assert_eq!(
+            parse_panel_tab_args(["--tab", "sistema", "--tab", "painel"]),
+            Some(PanelTab::System)
+        );
+        assert_eq!(parse_panel_tab_args(Vec::<String>::new()), None);
+
+        assert_eq!(PanelTab::resolve_initial(None, true), PanelTab::Climate);
+        assert_eq!(PanelTab::resolve_initial(None, false), PanelTab::Panel);
+        assert_eq!(
+            PanelTab::resolve_initial(Some(PanelTab::Panel), true),
+            PanelTab::Panel
+        );
+        assert_eq!(
+            PanelTab::resolve_initial(Some(PanelTab::System), false),
+            PanelTab::System
+        );
     }
 
     #[test]

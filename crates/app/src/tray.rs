@@ -117,7 +117,9 @@ pub struct TrayPlan {
 /// Ações pedidas pelo usuário na bandeja e repassadas ao coordenador.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
-    OpenSettings(PanelTab),
+    /// `None` = abertura padrão (o painel decide: Clima na primeira execução, Painel depois);
+    /// `Some(tab)` = aba explícita.
+    OpenSettings(Option<PanelTab>),
     RefreshNow,
     SetIndicatorVisible(IndicatorKind, bool),
     Quit,
@@ -326,7 +328,7 @@ pub fn map_menu_selection(
     let toggle =
         |kind: IndicatorKind, visible: bool| TrayCommand::SetIndicatorVisible(kind, !visible);
     match chosen {
-        MENU_ID_OPEN => Some(TrayCommand::OpenSettings(PanelTab::Panel)),
+        MENU_ID_OPEN => Some(TrayCommand::OpenSettings(None)),
         MENU_ID_GPU => Some(toggle(IndicatorKind::Gpu, gpu_visible)),
         MENU_ID_CPU => Some(toggle(IndicatorKind::Cpu, cpu_visible)),
         MENU_ID_CLIMA => Some(toggle(IndicatorKind::Weather, weather_visible)),
@@ -336,11 +338,12 @@ pub fn map_menu_selection(
     }
 }
 
-/// Comando do clique esquerdo: principal/único/GPU/CPU abrem Painel; clima abre Clima.
+/// Comando do clique esquerdo: principal/único/GPU/CPU abrem Painel (aba explícita);
+/// clima abre Clima.
 pub fn left_click_command(uid: u32) -> TrayCommand {
     match TrayIconId::from_uid(uid) {
-        Some(TrayIconId::Weather) => TrayCommand::OpenSettings(PanelTab::Climate),
-        _ => TrayCommand::OpenSettings(PanelTab::Panel),
+        Some(TrayIconId::Weather) => TrayCommand::OpenSettings(Some(PanelTab::Climate)),
+        _ => TrayCommand::OpenSettings(Some(PanelTab::Panel)),
     }
 }
 
@@ -1024,7 +1027,8 @@ mod tests {
         let visible = (true, false, true);
         assert_eq!(
             map_menu_selection(MENU_ID_OPEN, visible.0, visible.1, visible.2),
-            Some(TrayCommand::OpenSettings(PanelTab::Panel))
+            Some(TrayCommand::OpenSettings(None)),
+            "Abrir configurações usa a abertura padrão (o painel decide a aba)"
         );
         // Marcar/desmarcar inverte o estado atual do indicador.
         assert_eq!(
@@ -1073,27 +1077,27 @@ mod tests {
     fn left_click_maps_icon_to_panel_tab() {
         assert_eq!(
             left_click_command(TrayIconId::Main.uid()),
-            TrayCommand::OpenSettings(PanelTab::Panel)
+            TrayCommand::OpenSettings(Some(PanelTab::Panel))
         );
         assert_eq!(
             left_click_command(TrayIconId::Single.uid()),
-            TrayCommand::OpenSettings(PanelTab::Panel)
+            TrayCommand::OpenSettings(Some(PanelTab::Panel))
         );
         assert_eq!(
             left_click_command(TrayIconId::Gpu.uid()),
-            TrayCommand::OpenSettings(PanelTab::Panel)
+            TrayCommand::OpenSettings(Some(PanelTab::Panel))
         );
         assert_eq!(
             left_click_command(TrayIconId::Cpu.uid()),
-            TrayCommand::OpenSettings(PanelTab::Panel)
+            TrayCommand::OpenSettings(Some(PanelTab::Panel))
         );
         assert_eq!(
             left_click_command(TrayIconId::Weather.uid()),
-            TrayCommand::OpenSettings(PanelTab::Climate)
+            TrayCommand::OpenSettings(Some(PanelTab::Climate))
         );
         assert_eq!(
             left_click_command(99),
-            TrayCommand::OpenSettings(PanelTab::Panel)
+            TrayCommand::OpenSettings(Some(PanelTab::Panel))
         );
     }
 

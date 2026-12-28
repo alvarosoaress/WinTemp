@@ -7,8 +7,8 @@ use monitor_core::domain::{
     IndicatorKind, IndicatorState, IndicatorView, ReadingState, UnavailableReason,
 };
 use monitor_core::ui_ipc::{
-    AppSnapshot, ConfigLoadStatus, HelperStatus, PanelTab, SaveStatus, UiCommand, UiError, UiValue,
-    WeatherView,
+    AppSnapshot, AttributionLink, ConfigLoadStatus, HelperStatus, PanelTab, SaveStatus, UiCommand,
+    UiError, UiValue, WeatherView,
 };
 use monitor_core::weather::Freshness;
 
@@ -214,13 +214,7 @@ impl ViewModel {
 
         if first_snapshot {
             self.initialized = true;
-            if self.tab_override.is_none() {
-                self.active_tab = if snapshot.first_run {
-                    PanelTab::Climate
-                } else {
-                    PanelTab::Panel
-                };
-            }
+            self.active_tab = PanelTab::resolve_initial(self.tab_override, snapshot.first_run);
             self.location_choice = LocationChoice::from_setting(&snapshot.config.weather.location);
         } else if self.configured_location.as_ref() != Some(&snapshot.config.weather.location) {
             self.location_choice = LocationChoice::from_setting(&snapshot.config.weather.location);
@@ -664,6 +658,26 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
             temperature: None,
         },
     }
+}
+
+pub const PAWNIO_URL: &str = "https://pawnio.eu/";
+pub const PAWNIO_MODULES_URL: &str = "https://github.com/namazso/PawnIO.Modules";
+
+/// Diz se um link de atribuição é o link de ajuda/instalação do PawnIO.
+pub fn is_pawnio_link(link: &AttributionLink) -> bool {
+    link.url == PAWNIO_URL || link.url == PAWNIO_MODULES_URL
+}
+
+/// Link do PawnIO vindo do snapshot (nunca inventado pela UI), exibido somente
+/// nos estados de auxiliar em que ele é aplicável.
+pub fn pawnio_link<'a>(
+    links: &'a [AttributionLink],
+    status: &HelperStatus,
+) -> Option<&'a AttributionLink> {
+    if !helper_copy(status).show_pawnio_link {
+        return None;
+    }
+    links.iter().find(|link| is_pawnio_link(link))
 }
 
 pub fn weather_status(weather: &WeatherView, now_unix: i64) -> WeatherStatus {
@@ -1291,6 +1305,66 @@ mod tests {
             .command(),
             Some(UiCommand::RemoveCpuHelper)
         );
+    }
+
+    #[test]
+    fn pawnio_link_is_shown_only_for_applicable_helper_states() {
+        let pawnio = AttributionLink {
+            label: "Instalar PawnIO".to_string(),
+            url: PAWNIO_URL.to_string(),
+        };
+        let links = vec![
+            AttributionLink {
+                label: "Abre Open-Meteo".to_string(),
+                url: "https://open-meteo.com/".to_string(),
+            },
+            pawnio.clone(),
+        ];
+        assert!(is_pawnio_link(&pawnio));
+        assert!(is_pawnio_link(&AttributionLink {
+            label: "Módulos".to_string(),
+            url: PAWNIO_MODULES_URL.to_string(),
+        }));
+        assert!(!is_pawnio_link(&links[0]));
+
+        for applicable in [
+            HelperStatus::DriverMissing,
+            HelperStatus::Error {
+                code: 7,
+                message: "falhou".to_string(),
+            },
+            HelperStatus::Cancelled,
+        ] {
+            assert_eq!(
+                pawnio_link(&links, &applicable),
+                Some(&pawnio),
+                "{applicable:?}"
+            );
+            assert!(helper_copy(&applicable).show_pawnio_link, "{applicable:?}");
+        }
+        for not_applicable in [
+            HelperStatus::NotInstalled,
+            HelperStatus::Installing,
+            HelperStatus::Active {
+                temp_c: 52.0,
+                at_unix_ms: 1,
+            },
+            HelperStatus::Removing,
+            HelperStatus::UnsupportedCpu,
+        ] {
+            assert!(
+                pawnio_link(&links, &not_applicable).is_none(),
+                "{not_applicable:?}"
+            );
+            assert!(
+                !helper_copy(&not_applicable).show_pawnio_link,
+                "{not_applicable:?}"
+            );
+        }
+
+        // A UI nunca inventa o link: sem link do PawnIO no snapshot, não há link.
+        assert!(pawnio_link(&[], &HelperStatus::DriverMissing).is_none());
+        assert!(pawnio_link(&links[..1], &HelperStatus::DriverMissing).is_none());
     }
 
     #[test]

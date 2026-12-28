@@ -107,7 +107,7 @@ pub trait BackendPorts {
     fn persist_save(&mut self, request_id: u64, config: Config);
     fn taskbar_set_model(&mut self, model: StripModel);
     fn taskbar_set_tray_only(&mut self, tray_only: bool);
-    fn panel_open(&mut self, tab: PanelTab);
+    fn panel_open(&mut self, tab: Option<PanelTab>);
     fn notify_control(&mut self, message: ControlMsg);
     fn open_external(&mut self, url: &str) -> Result<(), String>;
     fn open_logs(&mut self) -> Result<(), String>;
@@ -400,7 +400,7 @@ impl BackendPorts for RealPorts {
         self.taskbar.set_tray_only(tray_only);
     }
 
-    fn panel_open(&mut self, tab: PanelTab) {
+    fn panel_open(&mut self, tab: Option<PanelTab>) {
         self.panel.open(tab);
     }
 
@@ -922,9 +922,10 @@ impl Coordinator {
                     IndicatorKind::Gpu | IndicatorKind::Cpu => PanelTab::Panel,
                     IndicatorKind::Weather => PanelTab::Climate,
                 };
-                ports.panel_open(tab);
+                ports.panel_open(Some(tab));
             }
-            TaskbarEvent::OpenSettingsRequested => ports.panel_open(PanelTab::Panel),
+            // Abertura padrão: sem `--tab`, o painel decide (Clima na primeira execução).
+            TaskbarEvent::OpenSettingsRequested => ports.panel_open(None),
             TaskbarEvent::RefreshRequested => self.refresh_all_without_ui(ports),
             TaskbarEvent::QuitRequested => ports.notify_control(ControlMsg::Quit),
             TaskbarEvent::HoverChanged(_) => {}
@@ -1025,7 +1026,7 @@ mod tests {
         saves: Vec<(u64, Config)>,
         taskbar_models: Vec<StripModel>,
         tray_only: Vec<bool>,
-        panel_opens: Vec<PanelTab>,
+        panel_opens: Vec<Option<PanelTab>>,
         control_msgs: Vec<ControlMsg>,
         opened_urls: Vec<String>,
         open_logs_calls: usize,
@@ -1089,7 +1090,7 @@ mod tests {
         fn taskbar_set_tray_only(&mut self, tray_only: bool) {
             self.tray_only.push(tray_only);
         }
-        fn panel_open(&mut self, tab: PanelTab) {
+        fn panel_open(&mut self, tab: Option<PanelTab>) {
             self.panel_opens.push(tab);
         }
         fn notify_control(&mut self, message: ControlMsg) {
@@ -1976,7 +1977,7 @@ mod tests {
         );
         assert_eq!(
             ports.panel_opens,
-            vec![PanelTab::Panel, PanelTab::Climate, PanelTab::Panel]
+            vec![None, Some(PanelTab::Climate), Some(PanelTab::Panel)]
         );
 
         coordinator.handle_event(
@@ -2353,11 +2354,17 @@ mod tests {
     #[test]
     fn tray_commands_open_panel_toggle_indicator_and_quit() {
         let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        assert!(coordinator.snapshot().first_run);
         coordinator.handle_event(
-            BackendEvent::TrayCommand(TrayCommand::OpenSettings(PanelTab::Climate)),
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(None)),
             &mut ports,
         );
-        assert_eq!(ports.panel_opens, vec![PanelTab::Climate]);
+        assert_eq!(ports.panel_opens, vec![None]);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(Some(PanelTab::Climate))),
+            &mut ports,
+        );
+        assert_eq!(ports.panel_opens, vec![None, Some(PanelTab::Climate)]);
 
         coordinator.handle_event(
             BackendEvent::TrayCommand(TrayCommand::SetIndicatorVisible(IndicatorKind::Cpu, false)),
@@ -2393,6 +2400,47 @@ mod tests {
                 .iter()
                 .any(|msg| matches!(msg, ControlMsg::Quit))
         );
+    }
+
+    #[test]
+    fn default_open_is_tab_agnostic_and_explicit_tabs_are_forwarded() {
+        // Primeira execução (localização Unset): abertura padrão não força --tab;
+        // o painel decide Clima pelo first_run do snapshot.
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        assert!(coordinator.snapshot().first_run);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(None)),
+            &mut ports,
+        );
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::OpenSettingsRequested),
+            &mut ports,
+        );
+        assert_eq!(ports.panel_opens, vec![None, None]);
+
+        // Abas explícitas continuam sendo repassadas.
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(Some(PanelTab::Panel))),
+            &mut ports,
+        );
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::SegmentClicked(IndicatorKind::Weather)),
+            &mut ports,
+        );
+        assert_eq!(
+            ports.panel_opens,
+            vec![None, None, Some(PanelTab::Panel), Some(PanelTab::Climate)]
+        );
+
+        // Depois de configurar a localização, a abertura padrão segue sem --tab e
+        // o painel resolve Painel (first_run = false).
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
+        assert!(!coordinator.snapshot().first_run);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(None)),
+            &mut ports,
+        );
+        assert_eq!(ports.panel_opens, vec![None]);
     }
 
     #[test]

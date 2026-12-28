@@ -6,19 +6,19 @@ Ambiente: Windows 11 26H2 (build 26300), Rust 1.101.0, painel `monitor-de-barra-
 
 ### Comandos e resultados
 
-- `cargo test -p monitor-de-barra-ui` — 17 testes passaram em `theme` e `view_model` (mais 0 no binário e 0 doc-tests).
+- `cargo test -p monitor-de-barra-ui` — 18 testes passaram em `theme` e `view_model` (mais 0 no binário e 0 doc-tests).
 - `cargo build -p monitor-de-barra-ui` — PASS.
 - `cargo build --release -p monitor-de-barra-ui` — PASS (fxc encontrado, sem erro).
 - `cargo fmt --all -- --check` — PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
 - `cargo test --workspace` — PASS:
-  - `monitor-core` lib: 93 passaram, 1 ignorado;
+  - `monitor-core` lib: 94 passaram, 1 ignorado;
   - `monitor-core` `sensors_service`: 23 passaram;
   - `monitor-core` `winhttp_local`: 6 passaram;
   - `monitor-cputemp`: 15 passaram;
-  - `monitor-de-barra` lib: 171 passaram;
+  - `monitor-de-barra` lib: 176 passaram;
   - `monitor-de-barra` `probe_live`: 1 ignorado; `taskbar_live`: 2 ignorados;
-  - `monitor-de-barra-ui` lib: 17 passaram.
+  - `monitor-de-barra-ui` lib: 18 passaram.
 
 Testes unitários da UI (nomes do plano):
 
@@ -77,6 +77,8 @@ Estados e controles percorridos:
 - Matar o processo principal: a UI recebeu desconexão do pipe, fechou a janela e saiu (nenhum processo órfão).
 - `ShowWindow(SW_MINIMIZE)`: `IsIconic` ficou verdadeiro e a UI encerrou em até 1 s.
 - `Win+D` (via `SendInput` com LWIN+D): neste Windows/GPUI a janela não recebe `WS_MINIMIZE` (`IsIconic=false`) porque `is_minimizable: false` remove `WS_MINIMIZEBOX`; o shell eleva a área de trabalho acima dela. O verificador de 1 s checa `IsIconic` primeiro e, se o primeiro plano for `Progman`/`WorkerW` e cobrir o centro da nossa janela (`WindowFromPoint`/`GetAncestor`), trata como minimização forçada. Resultado: UI encerrou em ~1,9 s; principal permaneceu. Clicar no desktop ao lado do painel não fecha (o centro da janela continua sendo o próprio painel).
+- Primeira execução integrada (correção de revisão): `monitor-de-barra.exe` sem argumentos e sem localização abriu direto na aba Clima; com `config.json` já contendo localização manual, a abertura padrão seguinte abriu na aba Painel. `--tab` explícito continua vencendo (teste de linha de comando do painel + `PanelTab::resolve_initial`).
+- Link do PawnIO (correção de revisão): o coordenador inclui `Instalar PawnIO` (`https://pawnio.eu/`) em `attribution_links` apenas para `DriverMissing`/`Error`/`Cancelled`; a UI só o exibe no cartão da CPU quando o estado é aplicável e o link vem do snapshot (testes em `state` e `view_model`), e o filtra dos blocos gerais de atribuição.
 
 ### Teclado e acessibilidade
 

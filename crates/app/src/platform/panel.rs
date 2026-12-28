@@ -126,8 +126,10 @@ impl PanelController {
         })
     }
 
-    /// Abre o painel na aba pedida. Se já houver painel aberto, só manda `Focus`.
-    pub fn open(&self, tab: PanelTab) {
+    /// Abre o painel. `Some(tab)` força a aba via `--tab`; `None` omite `--tab` e
+    /// deixa o painel escolher (Clima na primeira execução, Painel depois).
+    /// Se já houver painel aberto, só manda `Focus`.
+    pub fn open(&self, tab: Option<PanelTab>) {
         if self
             .tx
             .send(WorkerMsg::Command(PanelCommand::Open(tab)))
@@ -166,7 +168,7 @@ impl Drop for PanelController {
 
 #[derive(Debug)]
 enum PanelCommand {
-    Open(PanelTab),
+    Open(Option<PanelTab>),
     Focus,
     Shutdown,
 }
@@ -364,7 +366,7 @@ fn terminate_and_close(process: HANDLE, job: HANDLE) {
 
 /// Sobe o painel suspenso, atribui ao job, retoma, aceita o pipe e confere o `Hello`.
 fn launch_panel(
-    tab: PanelTab,
+    tab: Option<PanelTab>,
     ui_exe: &Path,
     job: HANDLE,
 ) -> Result<(HANDLE, u32, PipeReader, PipeWriter), String> {
@@ -544,13 +546,15 @@ fn writer_loop(
     }
 }
 
-fn build_command_line(ui_exe: &Path, tab: PanelTab) -> Vec<u16> {
+fn build_command_line(ui_exe: &Path, tab: Option<PanelTab>) -> Vec<u16> {
     let mut line: Vec<u16> = Vec::new();
     line.push(b'"' as u16);
     line.extend(ui_exe.as_os_str().encode_wide());
     line.push(b'"' as u16);
-    line.extend(" --tab ".encode_utf16());
-    line.extend(tab.as_arg().encode_utf16());
+    if let Some(tab) = tab {
+        line.extend(" --tab ".encode_utf16());
+        line.extend(tab.as_arg().encode_utf16());
+    }
     line.push(0);
     line
 }
@@ -560,7 +564,7 @@ mod tests {
     use std::process;
     use std::time::Duration;
 
-    use monitor_core::ui_ipc::UiHello;
+    use monitor_core::ui_ipc::{UiHello, parse_panel_tab_args};
     use monitor_core::ui_transport::{UiClient, UiServer};
 
     use super::*;
@@ -674,5 +678,86 @@ mod tests {
             .expect("deve rejeitar");
         assert!(error.contains("versão"), "{error}");
         client.join().expect("client");
+    }
+
+    fn command_line_text(ui_exe: &Path, tab: Option<PanelTab>) -> String {
+        let units = build_command_line(ui_exe, tab);
+        assert_eq!(units.last(), Some(&0));
+        String::from_utf16(&units[..units.len() - 1]).expect("linha UTF-16 válida")
+    }
+
+    fn command_line_tab(ui_exe: &Path, tab: Option<PanelTab>) -> Option<PanelTab> {
+        let text = command_line_text(ui_exe, tab);
+        let rest = text
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once('"'))
+            .map(|(_, args)| args)
+            .expect("executável entre aspas");
+        parse_panel_tab_args(rest.split_whitespace())
+    }
+
+    #[test]
+    fn default_command_line_omits_tab_and_explicit_tab_wins() {
+        let ui_exe = Path::new(r"C:\Program Files\Monitor de Barra\monitor-de-barra-ui.exe");
+
+        let default_line = command_line_text(ui_exe, None);
+        assert_eq!(
+            default_line,
+            "\"C:\\Program Files\\Monitor de Barra\\monitor-de-barra-ui.exe\""
+        );
+        assert!(!default_line.contains("--tab"));
+        assert_eq!(command_line_tab(ui_exe, None), None);
+
+        assert_eq!(
+            command_line_text(ui_exe, Some(PanelTab::Panel)),
+            "\"C:\\Program Files\\Monitor de Barra\\monitor-de-barra-ui.exe\" --tab painel"
+        );
+        assert_eq!(
+            command_line_tab(ui_exe, Some(PanelTab::Panel)),
+            Some(PanelTab::Panel)
+        );
+        assert_eq!(
+            command_line_tab(ui_exe, Some(PanelTab::Climate)),
+            Some(PanelTab::Climate)
+        );
+        assert_eq!(
+            command_line_tab(ui_exe, Some(PanelTab::System)),
+            Some(PanelTab::System)
+        );
+    }
+
+    #[test]
+    fn default_panel_command_line_resolves_climate_on_first_run_and_panel_after_setup() {
+        use monitor_core::config::{Config, LocationSetting};
+
+        let ui_exe = Path::new(r"C:\Program Files\Monitor de Barra\monitor-de-barra-ui.exe");
+        let first_run_config = Config::default();
+        let first_run = matches!(first_run_config.weather.location, LocationSetting::Unset);
+        assert!(first_run);
+
+        // Sem --tab: o painel recebe None e escolhe Clima na primeira execução.
+        let default_args = command_line_tab(ui_exe, None);
+        assert_eq!(
+            PanelTab::resolve_initial(default_args, first_run),
+            PanelTab::Climate
+        );
+
+        // --tab painel explícito vence mesmo na primeira execução.
+        let explicit_panel = command_line_tab(ui_exe, Some(PanelTab::Panel));
+        assert_eq!(
+            PanelTab::resolve_initial(explicit_panel, first_run),
+            PanelTab::Panel
+        );
+
+        // Depois de configurar a localização, o padrão sem --tab abre Painel.
+        let mut configured = Config::default();
+        configured.weather.location = LocationSetting::Ip;
+        let after_setup = matches!(configured.weather.location, LocationSetting::Unset);
+        assert!(!after_setup);
+        let default_args = command_line_tab(ui_exe, None);
+        assert_eq!(
+            PanelTab::resolve_initial(default_args, after_setup),
+            PanelTab::Panel
+        );
     }
 }
