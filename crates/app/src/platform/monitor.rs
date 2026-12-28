@@ -1,0 +1,205 @@
+//! Enumeração de monitores e resolução da barra de tarefas alvo.
+
+use std::ffi::c_void;
+use std::mem::size_of;
+
+use monitor_core::config::{MonitorChoice, resolve_monitor_device};
+use monitor_core::domain::MonitorInfo;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MONITORINFOEXW, MonitorFromWindow,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, IsWindowVisible, MONITORINFOF_PRIMARY,
+};
+use windows::core::BOOL;
+
+use crate::platform::taskbar::strip;
+
+/// Número extraído dos dígitos ASCII finais do dispositivo (`\\.\DISPLAY12` -> `12`).
+pub fn monitor_number(device: &str) -> Option<u32> {
+    let start = device
+        .char_indices()
+        .rev()
+        .take_while(|&(_, ch)| ch.is_ascii_digit())
+        .last()
+        .map(|(index, _)| index)?;
+    device[start..].parse::<u32>().ok()
+}
+
+/// Rótulo do monitor para a interface (`Monitor 1 · 2560×1440 (principal)`).
+pub fn monitor_label(device: &str, width: i32, height: i32, primary: bool) -> String {
+    let prefix = match monitor_number(device) {
+        Some(number) => format!("Monitor {number}"),
+        None => "Monitor".to_owned(),
+    };
+    let suffix = if primary { " (principal)" } else { "" };
+    format!("{prefix} · {width}×{height}{suffix}")
+}
+
+/// Enumera os monitores detectados, ordenados por número e depois por dispositivo.
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    let mut monitors: Vec<MonitorInfo> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(monitor_proc),
+            LPARAM(&mut monitors as *mut Vec<MonitorInfo> as isize),
+        );
+    }
+    monitors.sort_by_key(|monitor| {
+        (
+            monitor_number(&monitor.device).unwrap_or(u32::MAX),
+            monitor.device.clone(),
+        )
+    });
+    monitors
+}
+
+/// Devolve o primeiro HWND candidato cujo dispositivo é `target_device`.
+pub fn pick_taskbar(target_device: &str, candidates: &[(isize, String)]) -> Option<isize> {
+    candidates
+        .iter()
+        .find(|(_, device)| device == target_device)
+        .map(|(taskbar, _)| *taskbar)
+}
+
+/// Dispositivo do monitor que contém a janela da barra de tarefas.
+pub fn taskbar_device(taskbar: HWND) -> Option<String> {
+    let monitor = unsafe { MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST) };
+    if monitor.0.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO) }.as_bool() {
+        return None;
+    }
+    Some(sz_device(&info.szDevice))
+}
+
+/// Janela da barra de tarefas e dispositivo do monitor correspondente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskbarTarget {
+    pub hwnd: HWND,
+    pub device: String,
+}
+
+/// Resolve a barra de tarefas do monitor escolhido, com fallback para a barra principal.
+pub fn resolve_taskbar(choice: &MonitorChoice) -> Option<TaskbarTarget> {
+    let monitors = enumerate_monitors();
+    let device = resolve_monitor_device(choice, &monitors)?;
+    let candidates = taskbar_candidates();
+    let hwnd = match pick_taskbar(&device, &candidates) {
+        Some(raw) => HWND(raw as *mut c_void),
+        None => strip::find_taskbar()?,
+    };
+    let device = taskbar_device(hwnd).unwrap_or(device);
+    Some(TaskbarTarget { hwnd, device })
+}
+
+fn sz_device(raw: &[u16; 32]) -> String {
+    let len = raw.iter().position(|&unit| unit == 0).unwrap_or(raw.len());
+    String::from_utf16_lossy(&raw[..len])
+}
+
+unsafe extern "system" fn monitor_proc(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let monitors = unsafe { &mut *(lparam.0 as *mut Vec<MonitorInfo>) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO) }.as_bool() {
+        let device = sz_device(&info.szDevice);
+        let rect = info.monitorInfo.rcMonitor;
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let primary = info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+        let label = monitor_label(&device, width, height, primary);
+        monitors.push(MonitorInfo {
+            device,
+            label,
+            primary,
+        });
+    }
+    BOOL(1)
+}
+
+unsafe extern "system" fn taskbar_candidate_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    if len <= 0 {
+        return BOOL(1);
+    }
+    let class_name = String::from_utf16_lossy(&buffer[..len as usize]);
+    if !class_name.eq_ignore_ascii_case("Shell_TrayWnd")
+        && !class_name.eq_ignore_ascii_case("Shell_SecondaryTrayWnd")
+    {
+        return BOOL(1);
+    }
+    let Some(device) = taskbar_device(hwnd) else {
+        return BOOL(1);
+    };
+    let candidates = unsafe { &mut *(lparam.0 as *mut Vec<(isize, String)>) };
+    candidates.push((hwnd.0 as isize, device));
+    BOOL(1)
+}
+
+fn taskbar_candidates() -> Vec<(isize, String)> {
+    let mut candidates = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(taskbar_candidate_proc),
+            LPARAM(&mut candidates as *mut Vec<(isize, String)> as isize),
+        );
+    }
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_number_parses_trailing_ascii_digits() {
+        assert_eq!(monitor_number("\\\\.\\DISPLAY12"), Some(12));
+        assert_eq!(monitor_number("DISPLAY"), None);
+        assert_eq!(monitor_number("\\\\.\\DISPLAY0"), Some(0));
+    }
+
+    #[test]
+    fn monitor_label_formats_number_resolution_and_primary() {
+        assert_eq!(
+            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, true),
+            "Monitor 1 · 2560×1440 (principal)"
+        );
+        assert_eq!(
+            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, false),
+            "Monitor 1 · 2560×1440"
+        );
+        assert_eq!(
+            monitor_label("\\\\.\\NO_NUMBER", 1920, 1080, false),
+            "Monitor · 1920×1080"
+        );
+    }
+
+    #[test]
+    fn pick_taskbar_returns_first_matching_candidate() {
+        let candidates = [
+            (10, "\\\\.\\DISPLAY1".to_owned()),
+            (20, "\\\\.\\DISPLAY2".to_owned()),
+            (30, "\\\\.\\DISPLAY2".to_owned()),
+        ];
+        assert_eq!(pick_taskbar("\\\\.\\DISPLAY2", &candidates), Some(20));
+        assert_eq!(pick_taskbar("\\\\.\\DISPLAY3", &candidates), None);
+        assert_eq!(pick_taskbar("\\\\.\\DISPLAY1", &[]), None);
+    }
+}

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use monitor_core::config::MonitorChoice;
 use monitor_core::domain::{IndicatorKind, PlacementMode};
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -41,12 +42,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::platform::taskbar::TaskbarEvent;
+use crate::platform::monitor;
 use crate::platform::taskbar::placement::{
-    Placement, PlacementInput, PlacementStabilizer, Size, place,
+    Placement, PlacementInput, PlacementStabilizer, Size, place_with_offset,
 };
 use crate::platform::taskbar::probe::{GeometrySnapshot, ProbeHandle, spawn_probe};
 use crate::platform::taskbar::strip;
+use crate::platform::taskbar::{TaskbarEvent, TaskbarPlacement};
 use crate::render::StripRender;
 use crate::render::strip_view::{BarTheme, StripLayout, StripModel};
 
@@ -104,6 +106,7 @@ enum HostCommand {
     SetThemeBar(bool),
     RefreshProbe,
     SetTrayOnly(bool),
+    SetPlacement(TaskbarPlacement),
     Shutdown,
 }
 
@@ -160,6 +163,11 @@ impl TaskbarHandle {
     /// probe em 5 s; `false` solta a histerese normal.
     pub fn set_tray_only(&self, tray_only: bool) {
         self.post(HostCommand::SetTrayOnly(tray_only));
+    }
+
+    /// Define o monitor escolhido e as distâncias salvas por dispositivo.
+    pub fn set_placement(&self, placement: TaskbarPlacement) {
+        self.post(HostCommand::SetPlacement(placement));
     }
 
     /// Encerra a thread da barra, destrói a faixa e a dica e espera a thread terminar.
@@ -452,6 +460,7 @@ pub(crate) struct HostState {
     strip: Option<HWND>,
     tip: Option<HWND>,
     taskbar: Option<HWND>,
+    target_device: Option<String>,
     taskbar_created: u32,
     model: StripModel,
     theme: BarTheme,
@@ -462,6 +471,8 @@ pub(crate) struct HostState {
     mode: PlacementMode,
     placement: Placement,
     has_placement: bool,
+    placement_settings: TaskbarPlacement,
+    last_geometry: Option<GeometrySnapshot>,
     tray_only: bool,
     modal: ModalState,
     started: Instant,
@@ -586,6 +597,12 @@ fn host_thread(
     };
     let snapshots: Arc<Mutex<Option<GeometrySnapshot>>> = Arc::new(Mutex::new(None));
     let sink_snapshots = Arc::clone(&snapshots);
+    let initial_target = monitor::resolve_taskbar(&MonitorChoice::Primary);
+    let initial_taskbar = initial_target
+        .as_ref()
+        .map(|target| target.hwnd)
+        .or_else(strip::find_taskbar);
+    let target_device = initial_target.map(|target| target.device);
     let state = HostState {
         host,
         commands,
@@ -595,7 +612,8 @@ fn host_thread(
         renderer,
         strip: None,
         tip: None,
-        taskbar: strip::find_taskbar(),
+        taskbar: initial_taskbar,
+        target_device,
         taskbar_created,
         model: StripModel::empty(),
         theme: BarTheme::from_light(system_uses_light_theme()),
@@ -606,6 +624,8 @@ fn host_thread(
         mode: PlacementMode::Hidden,
         placement: hidden_placement(),
         has_placement: false,
+        placement_settings: TaskbarPlacement::default(),
+        last_geometry: None,
         tray_only: false,
         modal: ModalState::default(),
         started: Instant::now(),
@@ -641,6 +661,7 @@ fn host_thread(
         state.probe = Some(probe);
         // Começa oculto: probe em fallback (5 s). O primeiro snapshot é imediato.
         if let Some(probe) = &state.probe {
+            probe.set_taskbar(state.taskbar.map(|taskbar| taskbar.0 as isize));
             probe.set_active(false);
         }
     }
@@ -892,6 +913,7 @@ impl HostState {
                     }
                 }
                 Ok(HostCommand::SetTrayOnly(tray_only)) => self.set_tray_only(tray_only),
+                Ok(HostCommand::SetPlacement(placement)) => self.apply_placement(placement),
                 Ok(HostCommand::Shutdown) => return true,
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => return false,
@@ -933,6 +955,24 @@ impl HostState {
         self.hide_tip();
         let now = self.now_ms();
         self.evaluate(now);
+    }
+
+    fn apply_placement(&mut self, placement: TaskbarPlacement) {
+        if placement == self.placement_settings {
+            return;
+        }
+        self.placement_settings = placement;
+        self.validate_taskbar_and_strip();
+        let now = self.now_ms();
+        self.evaluate(now);
+    }
+
+    fn effective_offset_dip(&self) -> i32 {
+        self.target_device
+            .as_ref()
+            .and_then(|device| self.placement_settings.positions.get(device))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn set_tray_only(&mut self, tray_only: bool) {
@@ -1045,6 +1085,7 @@ impl HostState {
     /// de outra barra, ou sem renderizador). `Some((placement, key))` = o snapshot é
     /// válido; o modo `Hidden` pode significar que a geometria não comporta a faixa.
     fn compute_candidate(&mut self) -> Option<(Placement, SnapshotKey)> {
+        self.last_geometry = None;
         let taskbar = self.taskbar?;
         self.refresh_scale(taskbar);
         if self.measured.is_none() {
@@ -1068,6 +1109,7 @@ impl HostState {
         if age_ms > SNAPSHOT_MAX_AGE_MS {
             return None;
         }
+        self.last_geometry = Some(snapshot.clone());
         let bar_height = snapshot.bar.bottom.saturating_sub(snapshot.bar.top);
         let input = PlacementInput {
             bar: snapshot.bar,
@@ -1077,7 +1119,14 @@ impl HostState {
             orientation: snapshot.orientation,
             snapshot_age_ms: age_ms,
         };
-        let placement = place(&input, full, compact, bar_height, self.scale);
+        let placement = place_with_offset(
+            &input,
+            full,
+            compact,
+            bar_height,
+            self.scale,
+            self.effective_offset_dip(),
+        );
         let key = SnapshotKey {
             captured_at: snapshot.captured_at,
             taskbar: snapshot.taskbar,
@@ -1314,15 +1363,21 @@ impl HostState {
     }
 
     fn on_taskbar_created(&mut self) {
-        let taskbar = strip::find_taskbar();
-        self.adopt_taskbar(taskbar);
+        let target = monitor::resolve_taskbar(&self.placement_settings.monitor);
+        let taskbar = target
+            .as_ref()
+            .map(|target| target.hwnd)
+            .or_else(strip::find_taskbar);
+        let device = target.map(|target| target.device);
+        self.adopt_taskbar(taskbar, device);
     }
 
     /// Explorer reiniciou ou a barra mudou de HWND: limpa órfãs, zera geometria e histerese,
     /// recria a faixa (oculta) e emite `PlacementChanged(Hidden)` se preciso.
-    fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>) {
+    fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>, device: Option<String>) {
         self.destroy_strip_and_tip();
         self.taskbar = new_taskbar;
+        self.target_device = device;
         if let Some(bar) = new_taskbar {
             strip::destroy_orphans(bar);
             strip::destroy_orphan_tips();
@@ -1330,6 +1385,7 @@ impl HostState {
         if let Ok(mut slot) = self.snapshots.lock() {
             *slot = None;
         }
+        self.last_geometry = None;
         self.measured = None;
         self.layout = None;
         self.hovered = None;
@@ -1345,6 +1401,7 @@ impl HostState {
             self.send_event(TaskbarEvent::PlacementChanged(output.mode));
         }
         if let Some(probe) = &self.probe {
+            probe.set_taskbar(new_taskbar.map(|taskbar| taskbar.0 as isize));
             probe.set_active(false);
             probe.wake();
         }
@@ -1353,11 +1410,13 @@ impl HostState {
         }
     }
 
-    fn validate_taskbar_and_strip(&mut self) {
-        let live = strip::find_taskbar();
-        if live != self.taskbar {
-            self.adopt_taskbar(live);
-            return;
+    fn validate_taskbar_and_strip(&mut self) -> bool {
+        let target = monitor::resolve_taskbar(&self.placement_settings.monitor);
+        let live = target.as_ref().map(|target| target.hwnd);
+        let device = target.map(|target| target.device);
+        if live != self.taskbar || device != self.target_device {
+            self.adopt_taskbar(live, device);
+            return true;
         }
         if let Some(strip_hwnd) = self.strip {
             let alive = unsafe { is_window_alive(strip_hwnd) };
@@ -1385,6 +1444,7 @@ impl HostState {
         } else if self.taskbar.is_some() {
             let _ = self.ensure_strip();
         }
+        false
     }
 
     fn on_mouse_move(&mut self, hwnd: HWND, lparam: LPARAM) {

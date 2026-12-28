@@ -9,7 +9,26 @@ pub mod strip;
 pub use crate::render::strip_view::StripModel;
 pub use host::TaskbarHandle;
 
+use std::collections::BTreeMap;
+
+use monitor_core::config::{MonitorChoice, TrayConfig};
 use monitor_core::domain::{IndicatorKind, PlacementMode};
+
+/// Monitor escolhido e distâncias salvas por dispositivo (em DIP).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskbarPlacement {
+    pub monitor: MonitorChoice,
+    pub positions: BTreeMap<String, i32>,
+}
+
+impl From<&TrayConfig> for TaskbarPlacement {
+    fn from(tray: &TrayConfig) -> Self {
+        Self {
+            monitor: tray.monitor.clone(),
+            positions: tray.positions.clone(),
+        }
+    }
+}
 
 /// Eventos da faixa para o coordenador (backend).
 ///
@@ -24,4 +43,30 @@ pub enum TaskbarEvent {
     HoverChanged(Option<IndicatorKind>),
     /// O sistema retomou de suspensão; o coordenador agenda a atualização coordenada.
     Resumed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_placement_from_tray_config_copies_monitor_and_positions() {
+        let tray = TrayConfig {
+            monitor: MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_owned(),
+            },
+            positions: BTreeMap::from([("\\\\.\\DISPLAY2".to_owned(), 120)]),
+            ..TrayConfig::default()
+        };
+        let placement = TaskbarPlacement::from(&tray);
+        assert_eq!(placement.monitor, tray.monitor);
+        assert_eq!(placement.positions, tray.positions);
+    }
+
+    #[test]
+    fn taskbar_placement_default_is_primary_with_empty_positions() {
+        let placement = TaskbarPlacement::default();
+        assert_eq!(placement.monitor, MonitorChoice::Primary);
+        assert!(placement.positions.is_empty());
+    }
 }
