@@ -10,7 +10,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+nvml-wrapper = "=0.13.0"
 windows = { workspace = true, features = [
+    "Wdk_Graphics_Direct3D",
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
     "Win32_Security",

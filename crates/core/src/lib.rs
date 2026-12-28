@@ -4,6 +4,7 @@ pub mod config;
 pub mod config_store;
 pub mod domain;
 pub mod net;
+pub mod sensors;
 pub mod ui_ipc;
 pub mod ui_transport;
 pub mod weather;
