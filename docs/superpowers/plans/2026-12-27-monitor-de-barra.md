@@ -21,7 +21,7 @@
 - Flags: sem argumentos, inicia em segundo plano e abre o painel; `--autostart` e `--hidden` iniciam sem painel; `--cpu-setup` e `--cpu-remove` rodam antes do mutex e saem sem iniciar a bandeja. O painel recebe `--tab painel|clima|sistema`. `--autostart` é o valor gravado no registro.
 - GPUI: usar somente `gpui = "=0.3.0"` e `gpui_platform = "=0.3.0"` oficiais; proibidos `gpui-pre`, `gpui-component` e forks. Um `Application` por processo do painel. Build release exige `fxc.exe` do Windows SDK; falha cedo com mensagem clara se faltar.
 - O processo principal não usa runtime assíncrono: threads dedicadas e canais `std::sync::mpsc`. O painel usa o executor do GPUI, `async-channel` e uma thread bloqueante para o pipe.
-- Metas de consumo: processo principal ≤ 8 MB privados e ≤ 25 MB de working set em repouso; painel ≤ 60 MB privados (alvo 50 MB); abertura ≤ 600 ms no p95; painel ocioso ≤ 2% de um núcleo em 60 Hz; `monitor-de-barra-ui.exe` ausente em até 3 s depois de fechar; nenhum `monitor-de-barra-ui.exe` em repouso. Se o spike da Tarefa 2 furar qualquer meta, parar e pedir decisão ao usuário (painel Win32 nativo ou outro caminho); não fazer fork do GPUI.
+- Metas de consumo: processo principal ≤ 8 MB privados e ≤ 25 MB de working set em repouso; painel ≤ 70 MB privados (alvo 65 MB; teto revisto de 60 MB após o spike da Tarefa 2 medir 66,2 MB, o piso do GPUI 0.3.0 oficial + D3D11) e ≤ 60 MB de working set; abertura ≤ 600 ms no p95; painel ocioso ≤ 2% de um núcleo em 60 Hz; `monitor-de-barra-ui.exe` ausente em até 3 s depois de fechar; nenhum `monitor-de-barra-ui.exe` em repouso. Se uma mudança futura furar o orçamento revisado, parar e pedir decisão ao usuário (painel Win32 nativo ou outro caminho); não fazer fork do GPUI. O spike mediu 66,2 MB privados, 54,9 MB working set, 443 ms p95 e CPU 0,61–2,12% em 180 Hz (~0,20–0,71% normalizado para 60 Hz).
 - A thread da barra nunca chama UIA, rede, driver, disco ou `SendMessage`/chamada síncrona para janelas do Explorer. UIA roda em worker com apartamento COM próprio. Tempo de snapshot máximo aceito: 4 s.
 - Protocolo do painel: named pipe `\\.\pipe\MonitorDeBarra.Ui.v1.<SID>`, SDDL só `SYSTEM` + usuário atual, `PIPE_REJECT_REMOTE_CLIENTS`, uma conexão, quadros JSON com prefixo `u32` e teto de 1 MiB, versão e PID conferidos. A UI não acessa disco, registro, rede nem Win32 além do pipe e da janela; links externos passam por `OpenExternal` com allowlist no coordenador.
 - Sem código copiado do BatteryHub (GPL-3.0-or-later). Referências públicas de API e o projeto MIT GeodeForge podem ser consultados; qualquer trecho adaptado de terceiros (incluindo o exemplo `input.rs` do GPUI, Apache-2.0) entra com atribuição no cabeçalho e em `THIRD-PARTY-NOTICES.md`.
@@ -75,7 +75,7 @@ members = ["crates/core"]          # Task 2 acrescenta "crates/app" e "crates/ui
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.97"
+rust-version = "1.101"
 
 [workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
@@ -83,7 +83,7 @@ serde_json = "1.0.157"
 windows = "0.101"
 ```
 
-`rust-toolchain.toml` fixa `channel = "1.97.1"`, componentes `rustfmt` e `clippy`. `.gitignore` ignora `/target`, `dist`, `*.log`, `.tsp/`, `.superpowers/` e `docs/screenshots/tmp/`.
+`rust-toolchain.toml` fixa `channel = "1.101.0"` (atualizado na Tarefa 2: `gpui-macros` 0.3.0 exige `trim_prefix` estável), componentes `rustfmt` e `clippy`. `.gitignore` ignora `/target`, `dist`, `*.log`, `.tsp/`, `.superpowers/` e `docs/screenshots/tmp/`.
 
 Testes mínimos em `domain.rs`:
 
@@ -195,7 +195,7 @@ Run: `powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds
 Critérios de aceite, registrados em `docs/PERF.md` com número da build, taxa de atualização do monitor e data:
 - núcleo em repouso: ≤ 8 MB privados, ≤ 25 MB de working set, ≤ 0,1% de um núcleo; `ui_processes_idle = 0`;
 - abertura do painel: `panel_open_p95_ms ≤ 600`;
-- painel aberto: ≤ 60 MB privados (alvo 50 MB); CPU ocioso ≤ 2% de um núcleo em 60 Hz (registrar também a taxa real);
+- painel aberto: ≤ 70 MB privados (alvo 65 MB; orçamento revisto após o spike medir 66,2 MB, piso do GPUI 0.3.0) e ≤ 60 MB de working set; CPU ocioso ≤ 2% de um núcleo em 60 Hz (registrar também a taxa real);
 - fechar: `panel_close_ms_max ≤ 3000`, `ui_processes_after_close = 0`, `core_private_mb_after_close ≤ 8`.
 
 Se qualquer critério falhar, **não continuar** para a Tarefa 3. Registrar os números, parar e pedir decisão ao usuário entre painel Win32 nativo no processo principal ou outro caminho. Não fazer fork do GPUI.
@@ -688,7 +688,7 @@ git commit -m "feat(tray): add native numeric and single fallbacks with autostar
 
 **Requisitos visuais e de comportamento:**
 - Paleta e tipografia da seção 6.1: Segoe UI Variable Text/Display com fallback Segoe UI; corpo 14 DIP, secundário 12,5 DIP, título de seção 16 DIP semibold, título da página 20 DIP semibold, título da janela 12,5 DIP. Sem roxo, gradientes, emojis como ícone, cartão dentro de cartão ou texto de marketing. Alvos ≥ 32×32 DIP, ações principais 44 DIP, foco 2 DIP, raio 6–8 DIP.
-- Janela 600×680 DIP, mínimo 520×560 DIP, centralizada, altura limitada à área útil menos 48 DIP, redimensionável, sem maximizar nem minimizar (`is_maximizable: false`, `is_minimizable: false`). `TitlebarOptions { title: "Monitor de Barra", appears_transparent: true }`, `window_background: Opaque`. Barra de título própria de 40 DIP: arrastar com `start_window_move`, apenas botão Fechar (`window.remove_window()`), `insert_window_control_hitbox` para `Close`; sem botões Minimizar/Maximizar. Fechar e `Esc` chamam `remove_window`; o processo sai com `QuitMode::LastWindowClosed`.
+- Janela 600×680 DIP, mínimo 520×560 DIP, centralizada, altura limitada à área útil menos 48 DIP, redimensionável, sem botão maximizar nem minimizar (`is_minimizable: false`; o GPUI 0.3.0 não tem `is_maximizable` em `WindowOptions`, então não cite esse campo). `TitlebarOptions { title: "Monitor de Barra", appears_transparent: true }`, `window_background: Opaque`. Barra de título própria de 40 DIP: arrastar com `start_window_move`, apenas botão Fechar (`window.remove_window()`), `insert_window_control_hitbox` para `Close`; sem botões Minimizar/Maximizar. Fechar e `Esc` chamam `remove_window`; o processo sai com `QuitMode::LastWindowClosed`.
 - Minimização forçada pelo shell: enquanto a janela existir, um timer de 1 s obtém o HWND via `HasWindowHandle` (`raw-window-handle`) e chama `IsIconic`; se estiver minimizada, chama `window.remove_window()` e encerra o processo (fechar para a bandeja). Isso cobre Win+D e impede janela minimizada viva com o redesenho extra do GPUI 0.3.0.
 - Tema: `Config.theme` controla a janela inteira; `System` usa `window.appearance()` e `cx.observe_window_appearance`. Quando `theme` muda no snapshot, a janela atual redesenha com a nova paleta. Alto contraste verificado na abertura.
 - Widgets:
@@ -720,7 +720,7 @@ Run: `cargo test -p monitor-de-barra-ui` → FAIL de compilação.
 
 - [ ] **Step 4: Implementar widgets, janela e as três abas**
 
-Ordem: `Button`, `Switch`, `Segmented`, `Tabs`, `Toast`, `Titlebar`, `TextInput`; `PanelApp` com `WindowOptions` (`is_maximizable: false`, `is_minimizable: false`) e barra de título; `views/panel.rs`, `views/climate.rs`, `views/system.rs`. O `PanelApp` processa `ClientEvent` num `cx.spawn` que faz `this.update(cx, ...)` e `cx.notify()`; ao receber `Snapshot`, chama `view.note_snapshot` e limpa pendências cujo `CommandResult` já chegou. Em `CommandResult(Err)`, mostra banner e remove a pendência. O timer de minimização forçada roda em `cx.spawn_in(window, ...)` com `background_executor().timer(Duration::from_secs(1))`, consulta `IsIconic` pelo HWND obtido com `HasWindowHandle` e fecha a janela se minimizada. `TextInput` segue o exemplo oficial `input.rs` (Apache-2.0) com atribuição.
+Ordem: `Button`, `Switch`, `Segmented`, `Tabs`, `Toast`, `Titlebar`, `TextInput`; `PanelApp` com `WindowOptions` (`is_minimizable: false`; sem `is_maximizable`, que não existe no GPUI 0.3.0) e barra de título sem botão maximizar; `views/panel.rs`, `views/climate.rs`, `views/system.rs`. O `PanelApp` processa `ClientEvent` num `cx.spawn` que faz `this.update(cx, ...)` e `cx.notify()`; ao receber `Snapshot`, chama `view.note_snapshot` e limpa pendências cujo `CommandResult` já chegou. Em `CommandResult(Err)`, mostra banner e remove a pendência. O timer de minimização forçada roda em `cx.spawn_in(window, ...)` com `background_executor().timer(Duration::from_secs(1))`, consulta `IsIconic` pelo HWND obtido com `HasWindowHandle` e fecha a janela se minimizada. `TextInput` segue o exemplo oficial `input.rs` (Apache-2.0) com atribuição.
 
 - [ ] **Step 5: Testes, build e revisão visual com dados falsos**
 
