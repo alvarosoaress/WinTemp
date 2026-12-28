@@ -95,6 +95,14 @@ pub struct IndicatorView {
     pub state: IndicatorState,
 }
 
+/// Monitor detectado no sistema, exibido no painel e usado para resolver a escolha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub device: String,
+    pub label: String,
+    pub primary: bool,
+}
+
 /// Modo de colocação da faixa na barra de tarefas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -648,6 +656,22 @@ mod tests {
             assert_eq!(encoded, json);
             assert_eq!(serde_json::from_str::<IconKind>(&encoded).unwrap(), icon);
         }
+    }
+
+    #[test]
+    fn monitor_info_roundtrips_through_json_with_all_fields() {
+        let info = MonitorInfo {
+            device: "\\\\.\\DISPLAY1".to_string(),
+            label: "Monitor 1 · 2560×1440 (principal)".to_string(),
+            primary: true,
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["device"], "\\\\.\\DISPLAY1");
+        assert_eq!(value["label"], "Monitor 1 · 2560×1440 (principal)");
+        assert_eq!(value["primary"], true);
+        let json = serde_json::to_string(&info).unwrap();
+        let back: MonitorInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, info);
     }
 
     #[test]
