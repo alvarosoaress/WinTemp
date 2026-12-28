@@ -72,11 +72,22 @@ pub fn place(
     bar_height: i32,
     scale: f32,
 ) -> Placement {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    place_with_offset(input, full, compact, bar_height, scale, 0)
+}
+
+/// Calcula a posição da faixa com deslocamento em DIP a partir da bandeja.
+///
+/// `offset_dip = 0` encosta a faixa na bandeja, como [`place`]. O deslocamento é
+/// convertido para pixels pela escala e limitado ao espaço entre botões e bandeja.
+pub fn place_with_offset(
+    input: &PlacementInput,
+    full: Size,
+    compact: Size,
+    bar_height: i32,
+    scale: f32,
+    offset_dip: i32,
+) -> Placement {
+    let scale = normalize_scale(scale);
     if input.snapshot_age_ms > MAX_SNAPSHOT_AGE_MS
         || !matches!(
             input.orientation,
@@ -89,11 +100,12 @@ pub fn place(
     let margin = (2.0 * scale).ceil() as i32;
     let button_gap = (6.0 * scale).ceil() as i32;
     let block_gap = (4.0 * scale).ceil() as i32;
-    let right = input.tray_left.saturating_sub(margin);
+    let anchor_right = input.tray_left.saturating_sub(margin);
     let left_limit = input
         .buttons_right
         .saturating_add(button_gap)
         .max(input.bar.left);
+    let offset_px = (offset_dip.max(0) as f32 * scale).round() as i32;
 
     for (size, mode) in [
         (full, PlacementMode::Full),
@@ -102,6 +114,13 @@ pub fn place(
         if size.width <= 0 || size.height <= 0 {
             continue;
         }
+        let min_right = left_limit.saturating_add(size.width);
+        if min_right > anchor_right {
+            continue;
+        }
+        let right = anchor_right
+            .saturating_sub(offset_px)
+            .clamp(min_right, anchor_right);
         let Some(x) = place_size(input, size, right, left_limit, block_gap) else {
             continue;
         };
@@ -116,6 +135,138 @@ pub fn place(
     }
 
     hidden_placement()
+}
+
+/// Converte a posição esquerda desejada da faixa em distância até a bandeja, em DIP.
+///
+/// Devolve `None` para snapshot vencido, barra não horizontal, tamanho inválido ou
+/// quando não há vão entre botões e bandeja. O resultado respeita os blocos ocupados
+/// com a mesma folga de [`place`], inclusive quando o desejado cai dentro de um bloco.
+pub fn drag_gap_dip(
+    input: &PlacementInput,
+    size: Size,
+    desired_left: i32,
+    scale: f32,
+) -> Option<i32> {
+    let scale = normalize_scale(scale);
+    if input.snapshot_age_ms > MAX_SNAPSHOT_AGE_MS
+        || !matches!(
+            input.orientation,
+            Orientation::HorizontalBottom | Orientation::HorizontalTop
+        )
+        || size.width <= 0
+        || size.height <= 0
+    {
+        return None;
+    }
+
+    let margin = (2.0 * scale).ceil() as i32;
+    let button_gap = (6.0 * scale).ceil() as i32;
+    let block_gap = (4.0 * scale).ceil() as i32;
+    let anchor_right = input.tray_left.saturating_sub(margin);
+    let left_limit = input
+        .buttons_right
+        .saturating_add(button_gap)
+        .max(input.bar.left);
+    let max_left = anchor_right.saturating_sub(size.width);
+    if max_left < left_limit {
+        return None;
+    }
+
+    let mut allowed = vec![(left_limit, max_left)];
+    for &(start, end) in &input.occupied {
+        if start >= end {
+            continue;
+        }
+        let forbidden_start = start
+            .saturating_sub(block_gap)
+            .saturating_sub(size.width)
+            .saturating_add(1);
+        let forbidden_end = end.saturating_add(block_gap).saturating_sub(1);
+        let mut remaining = Vec::with_capacity(allowed.len() + 1);
+        for (lo, hi) in allowed {
+            if forbidden_end < lo || forbidden_start > hi {
+                remaining.push((lo, hi));
+                continue;
+            }
+            if lo < forbidden_start {
+                remaining.push((lo, forbidden_start - 1));
+            }
+            if forbidden_end < hi {
+                remaining.push((forbidden_end + 1, hi));
+            }
+        }
+        allowed = remaining;
+        if allowed.is_empty() {
+            return None;
+        }
+    }
+
+    let left = allowed
+        .into_iter()
+        .map(|(lo, hi)| {
+            let candidate = desired_left.clamp(lo, hi);
+            (candidate, candidate.abs_diff(desired_left))
+        })
+        .min_by_key(|&(candidate, distance)| (distance, candidate))?
+        .0;
+    let gap_px = max_left.saturating_sub(left).max(0);
+    Some((gap_px as f32 / scale).round() as i32)
+}
+
+/// Rastreia um arrasto horizontal da faixa, separando clique de movimento.
+///
+/// O ponteiro precisa andar `ceil(4 * scale)` pixels em qualquer eixo para virar
+/// arrasto; depois disso o estado não volta atrás até o fim do gesto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragTracker {
+    start_x: i32,
+    start_y: i32,
+    start_left: i32,
+    threshold_px: i32,
+    dragging: bool,
+}
+
+impl DragTracker {
+    /// Cria o rastreador parado na posição inicial do ponteiro e da faixa.
+    pub fn new(start_x: i32, start_y: i32, start_left: i32, scale: f32) -> Self {
+        let scale = normalize_scale(scale);
+        Self {
+            start_x,
+            start_y,
+            start_left,
+            threshold_px: ((4.0 * scale).ceil() as i32).max(1),
+            dragging: false,
+        }
+    }
+
+    /// Atualiza o ponteiro e devolve se o arrasto já começou.
+    pub fn update(&mut self, x: i32, y: i32) -> bool {
+        let threshold = self.threshold_px as u32;
+        if self.start_x.abs_diff(x) >= threshold || self.start_y.abs_diff(y) >= threshold {
+            self.dragging = true;
+        }
+        self.dragging
+    }
+
+    /// `true` depois que o ponteiro passou do limiar de arrasto.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// Posição esquerda desejada da faixa para o ponteiro em `x`.
+    pub fn desired_left(&self, x: i32) -> i32 {
+        self.start_left
+            .saturating_add(x.saturating_sub(self.start_x))
+    }
+}
+
+fn normalize_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
 }
 
 fn place_size(
@@ -699,6 +850,166 @@ mod tests {
         );
         assert_eq!(tall.y, 0);
         assert_eq!(tall.mode, PlacementMode::Full);
+    }
+
+    fn place_with_default_offset(input: &PlacementInput, offset_dip: i32) -> Placement {
+        place_with_offset(input, full(), compact(), BAR_HEIGHT, 1.0, offset_dip)
+    }
+
+    #[test]
+    fn offset_zero_matches_place() {
+        let plain = input();
+        assert_eq!(
+            place_with_offset(&plain, full(), compact(), BAR_HEIGHT, 1.0, 0),
+            place(&plain, full(), compact(), BAR_HEIGHT, 1.0)
+        );
+        let mut crowded = input();
+        crowded.occupied = vec![(1900, 1960)];
+        assert_eq!(
+            place_with_offset(&crowded, full(), compact(), BAR_HEIGHT, 1.5, 0),
+            place(&crowded, full(), compact(), BAR_HEIGHT, 1.5)
+        );
+        let mut narrow = input();
+        narrow.buttons_right = 1950;
+        assert_eq!(
+            place_with_offset(&narrow, full(), compact(), BAR_HEIGHT, 1.0, 0),
+            place(&narrow, full(), compact(), BAR_HEIGHT, 1.0)
+        );
+    }
+
+    #[test]
+    fn offset_moves_left_by_dip_scaled_up() {
+        let placement = place_with_default_offset(&input(), 40);
+        assert_eq!(
+            placement,
+            Placement {
+                x: 1930 - 40,
+                y: 2,
+                width: 210,
+                height: 44,
+                mode: PlacementMode::Full,
+            }
+        );
+        assert_eq!(placement.x, 1890);
+        assert_eq!(placement.y, 2);
+        assert_eq!(placement.mode, PlacementMode::Full);
+    }
+
+    #[test]
+    fn offset_scales_with_dpi() {
+        let placement = place_with_offset(&input(), full(), compact(), BAR_HEIGHT, 1.5, 20);
+        assert_eq!(placement.x, 2139 - 30 - 210);
+        assert_eq!(placement.x, 1899);
+    }
+
+    #[test]
+    fn excess_offset_clamps_to_left_limit() {
+        let placement = place_with_default_offset(&input(), 10000);
+        assert_eq!(placement.x + placement.width, 1419 + 210);
+        assert_eq!(placement.x, 1419);
+        assert_eq!(placement.mode, PlacementMode::Full);
+    }
+
+    #[test]
+    fn offset_conflict_with_widget_pushes_left() {
+        let mut input = input();
+        input.occupied = vec![(1800, 1900)];
+        let placement = place_with_default_offset(&input, 40);
+        assert_eq!(placement.x, 1800 - 4 - 210);
+        assert_eq!(placement.x, 1586);
+        assert_eq!(placement.mode, PlacementMode::Full);
+        assert_disjoint(&placement, &input);
+    }
+
+    #[test]
+    fn offset_with_occupied_push_past_buttons_falls_to_compact() {
+        let mut input = input();
+        input.occupied = vec![(1900, 1960)];
+        let placement = place_with_offset(
+            &input,
+            Size {
+                width: 500,
+                height: 44,
+            },
+            compact(),
+            BAR_HEIGHT,
+            1.0,
+            40,
+        );
+        assert_eq!(placement.mode, PlacementMode::Compact);
+        assert_eq!(placement.x, 1896 - 180);
+        assert_disjoint(&placement, &input);
+    }
+
+    #[test]
+    fn drag_gap_clamps_between_buttons_and_tray() {
+        let input = input();
+        assert_eq!(drag_gap_dip(&input, full(), 1700, 1.0), Some(230));
+        assert_eq!(drag_gap_dip(&input, full(), 100, 1.0), Some(511));
+        assert_eq!(drag_gap_dip(&input, full(), 2500, 1.0), Some(0));
+    }
+
+    #[test]
+    fn drag_gap_avoids_occupied_with_gap() {
+        let mut input = input();
+        input.occupied = vec![(1800, 1900)];
+        assert_eq!(drag_gap_dip(&input, full(), 1600, 1.0), Some(1930 - 1586));
+        assert_eq!(drag_gap_dip(&input, full(), 1600, 1.0), Some(344));
+        assert_eq!(drag_gap_dip(&input, full(), 1920, 1.0), Some(10));
+    }
+
+    #[test]
+    fn drag_gap_rounds_to_dip() {
+        assert_eq!(drag_gap_dip(&input(), full(), 1899, 1.5), Some(20));
+    }
+
+    #[test]
+    fn drag_gap_none_for_vertical_or_stale_or_no_room() {
+        let mut vertical = input();
+        vertical.orientation = Orientation::VerticalLeft;
+        assert_eq!(drag_gap_dip(&vertical, full(), 1700, 1.0), None);
+
+        let mut stale = input();
+        stale.snapshot_age_ms = 4001;
+        assert_eq!(drag_gap_dip(&stale, full(), 1700, 1.0), None);
+
+        let mut no_room = input();
+        no_room.buttons_right = 2000;
+        assert_eq!(drag_gap_dip(&no_room, full(), 1700, 1.0), None);
+
+        let zero_width = Size {
+            width: 0,
+            height: 44,
+        };
+        assert_eq!(drag_gap_dip(&input(), zero_width, 1700, 1.0), None);
+    }
+
+    #[test]
+    fn drag_tie_chooses_smaller_left() {
+        let mut input = input();
+        input.occupied = vec![(1800, 1900)];
+        assert_eq!(drag_gap_dip(&input, full(), 1745, 1.0), Some(344));
+    }
+
+    #[test]
+    fn drag_tracker_threshold_is_four_dip_scaled_up() {
+        let mut tracker = DragTracker::new(100, 0, 1930, 1.0);
+        assert!(!tracker.update(103, 0));
+        assert!(!tracker.is_dragging());
+        assert!(tracker.update(104, 0));
+        assert!(tracker.is_dragging());
+
+        let mut hidpi = DragTracker::new(100, 0, 1930, 1.5);
+        assert!(!hidpi.update(105, 0));
+        assert!(!hidpi.is_dragging());
+        assert!(hidpi.update(106, 0));
+        assert!(hidpi.is_dragging());
+    }
+
+    #[test]
+    fn drag_tracker_desired_left_adds_delta() {
+        let tracker = DragTracker::new(500, 10, 1930, 1.0);
+        assert_eq!(tracker.desired_left(460), 1890);
     }
 
     #[test]
