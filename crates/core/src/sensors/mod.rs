@@ -5,13 +5,17 @@
 //! da barra. Nenhum valor é inventado; sem leitura plausível, o resultado é
 //! `Err(SensorError::Unavailable)`.
 
+mod cpu_client;
 mod gpu_d3dkmt;
 mod gpu_nvml;
+mod service;
 
 use std::fmt;
 
+pub use cpu_client::CpuClient;
 pub use gpu_d3dkmt::D3dkmtGpu;
 pub use gpu_nvml::NvmlGpu;
+pub use service::{CpuSource, FakeCpu, SensorService, SensorUpdate};
 
 /// Menor temperatura de GPU considerada plausível, em graus Celsius.
 pub const GPU_VALID_MIN_C: f32 = 10.0;
@@ -71,6 +75,12 @@ impl std::error::Error for SensorError {}
 /// Provedor de leitura de GPU. Toda implementação é síncrona e `Send`.
 pub trait GpuProvider: Send {
     fn sample(&mut self) -> Result<GpuReading, SensorError>;
+
+    /// Motivo de falha permanente da reserva (por exemplo, NVML ausente),
+    /// quando o provedor tiver uma. Provedores sem reserva retornam `None`.
+    fn fallback_init_error(&self) -> Option<&SensorError> {
+        None
+    }
 }
 
 /// Converte décimos de grau Celsius crus em graus Celsius arredondados.
@@ -200,6 +210,10 @@ impl Default for GpuChain {
 }
 
 impl GpuProvider for GpuChain {
+    fn fallback_init_error(&self) -> Option<&SensorError> {
+        self.fallback_init_error.as_ref()
+    }
+
     fn sample(&mut self) -> Result<GpuReading, SensorError> {
         // A reserva só entra depois de duas falhas já contabilizadas: as duas
         // primeiras tentativas ficam restritas ao D3DKMT.
