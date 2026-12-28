@@ -18,8 +18,8 @@ const BACKOFF_AFTER_ONE_FAILURE: Duration = Duration::from_secs(5);
 const BACKOFF_AFTER_TWO_FAILURES: Duration = Duration::from_secs(15);
 const BACKOFF_PERSISTENT: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-const CPU_VALID_MIN_C: f32 = 1.0;
-const CPU_VALID_MAX_C: f32 = 125.0;
+const CPU_VALID_MIN_C: f32 = 10.0;
+const CPU_VALID_MAX_C: f32 = 110.0;
 
 /// Fonte de leitura da CPU. Implementações são `Send` e consultadas na thread
 /// de sensores.

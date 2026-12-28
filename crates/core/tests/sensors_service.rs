@@ -370,6 +370,71 @@ fn sensors_service_fixed_fake_cpu_uses_poll_time() {
 }
 
 #[test]
+fn sensors_service_cpu_accepts_inclusive_10_to_110_celsius() {
+    for temp_c in [10.0_f32, 110.0_f32] {
+        let mut service = service_with(
+            vec![gpu_ok(45.0, "GPU Teste", GpuSource::D3dkmt)],
+            vec![cpu_ok(temp_c, 1_000)],
+        );
+        let update = service.poll(1_000);
+        assert!(update.changed);
+        assert_eq!(
+            update.cpu,
+            ReadingState::Ok {
+                value_c: temp_c,
+                at_unix_ms: 1_000,
+            },
+            "{temp_c} °C é o limite inclusivo do sensor"
+        );
+    }
+}
+
+#[test]
+fn sensors_service_cpu_rejects_out_of_range_values_as_bad_reading() {
+    // Inclui os limites do auxiliar (1,0 e 125,0 °C): fora da faixa do sensor
+    // eles precisam virar falha, nunca leitura.
+    for temp_c in [1.0_f32, 9.9, 110.1, 125.0] {
+        let mut service = service_with(
+            vec![gpu_ok(45.0, "GPU Teste", GpuSource::D3dkmt)],
+            vec![
+                cpu_ok(52.0, 1_000),
+                cpu_ok(temp_c, 2_000),
+                cpu_ok(temp_c, 3_000),
+            ],
+        );
+        let ok = service.poll(1_000);
+        assert_eq!(
+            ok.cpu,
+            ReadingState::Ok {
+                value_c: 52.0,
+                at_unix_ms: 1_000,
+            },
+            "{temp_c} °C"
+        );
+
+        // Valor fora da faixa conta como falha: primeiro Stale, depois Unavailable.
+        let stale = service.poll(6_000);
+        assert!(stale.changed, "{temp_c} °C");
+        assert_eq!(
+            stale.cpu,
+            ReadingState::Stale {
+                value_c: 52.0,
+                at_unix_ms: 1_000,
+            },
+            "{temp_c} °C não pode virar Ok"
+        );
+
+        let unavailable = service.poll(11_000);
+        assert!(unavailable.changed, "{temp_c} °C");
+        assert_eq!(
+            unavailable.cpu,
+            ReadingState::Unavailable(UnavailableReason::NoReading),
+            "{temp_c} °C"
+        );
+    }
+}
+
+#[test]
 fn sensors_service_dedupes_identical_unavailable_updates() {
     let mut service = service_with(
         vec![Err(SensorError::NotSupported)],
@@ -641,6 +706,39 @@ mod cpu_client_real {
         bytes[8..12].copy_from_slice(&(seq | 1).to_le_bytes());
         let client = CpuClient::open_named(&name).expect("abrir seção");
         assert_eq!(client.read(1_001_000), Err(CpuIpcError::Torn));
+    }
+
+    #[test]
+    fn sensors_cpu_client_keeps_helper_range_but_service_rejects_outside_10_to_110() {
+        for (raw_x10, temp_c) in [(10_i32, 1.0_f32), (1250, 125.0)] {
+            let name = unique_name("HelperRange");
+            let mut section = TestSection::create(&name);
+            publish_reading(section.bytes_mut(), raw_x10, 1_000_000);
+            let client = CpuClient::open_named(&name).expect("abrir seção");
+            assert_eq!(
+                client.read(1_001_000),
+                Ok(CpuReading {
+                    temp_c,
+                    at_unix_ms: 1_000_000,
+                }),
+                "decode_shared mantém a faixa do auxiliar (1–125 °C)"
+            );
+
+            let mut service = SensorService::new(
+                Box::new(ScriptedGpu::new(vec![gpu_ok(
+                    45.0,
+                    "GPU Teste",
+                    GpuSource::D3dkmt,
+                )])),
+                Box::new(client),
+            );
+            let update = service.poll(1_001_000);
+            assert_eq!(
+                update.cpu,
+                ReadingState::Unavailable(UnavailableReason::NoReading),
+                "{temp_c} °C está fora da faixa do sensor (10–110 °C)"
+            );
+        }
     }
 
     #[test]
