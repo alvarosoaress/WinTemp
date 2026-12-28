@@ -21,6 +21,7 @@ pub fn segmented_group(
         .aria_label(aria_label.into())
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(2.0))
         .p(px(3.0))
@@ -36,6 +37,37 @@ pub fn segmented_group(
 pub fn segmented_option(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
+    selected: bool,
+    palette: &Palette,
+    focus: Option<&FocusHandle>,
+    focused: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    segmented_option_with_icon(id, label, None, selected, palette, focus, focused, disabled)
+}
+
+/// Opção segmentada com um glifo de prévia opcional antes do rótulo.
+#[allow(clippy::too_many_arguments)]
+pub fn segmented_icon_option(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon_path: Option<&'static str>,
+    selected: bool,
+    palette: &Palette,
+    focus: Option<&FocusHandle>,
+    focused: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    segmented_option_with_icon(
+        id, label, icon_path, selected, palette, focus, focused, disabled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segmented_option_with_icon(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon_path: Option<&'static str>,
     selected: bool,
     palette: &Palette,
     focus: Option<&FocusHandle>,
@@ -104,6 +136,9 @@ pub fn segmented_option(
                 .text_color(palette.focus)
                 .opacity(if selected { 1.0 } else { 0.0 }),
         )
+        .when_some(icon_path, |option, path| {
+            option.child(svg().path(path).size(px(14.0)).text_color(text))
+        })
         .child(label);
 
     if let Some(focus) = focus

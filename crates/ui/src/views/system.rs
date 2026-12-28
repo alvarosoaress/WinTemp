@@ -2,10 +2,13 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, px, relative};
-use monitor_core::config::{FallbackIconMode, Theme, TrayMode};
-use monitor_core::domain::format_temp_full;
+use monitor_core::config::{
+    CpuIconChoice, FallbackIconMode, GpuIconChoice, IconConfig, Theme, TrayMode, WeatherIconChoice,
+};
+use monitor_core::domain::{WeatherIcon, format_temp_full};
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
+use crate::assets::weather_icon_path;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
@@ -13,7 +16,7 @@ use crate::view_model::{
 };
 use crate::views::{body_text, card, secondary, section_title, temperature_color};
 use crate::widgets::button::{ButtonSize, ButtonVariant, button, link_button};
-use crate::widgets::segmented::{segmented_group, segmented_option};
+use crate::widgets::segmented::{segmented_group, segmented_icon_option, segmented_option};
 use crate::widgets::switch::switch;
 use crate::widgets::{FONT_FAMILY, FONT_SIZE_SECONDARY};
 
@@ -139,6 +142,169 @@ fn segmented_card(
         elements,
     )
     .into_any_element()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct IconOption {
+    key: &'static str,
+    label: &'static str,
+    icon_path: Option<&'static str>,
+    selected: bool,
+    command: UiCommand,
+}
+
+fn gpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
+    [
+        ("card", "Placa", Some("icons/gpu.svg"), GpuIconChoice::Card),
+        (
+            "fan",
+            "Ventoinha",
+            Some("icons/gpu-fan.svg"),
+            GpuIconChoice::Fan,
+        ),
+        (
+            "thermometer",
+            "Termômetro",
+            Some("icons/thermometer.svg"),
+            GpuIconChoice::Thermometer,
+        ),
+        ("none", "Nenhum", None, GpuIconChoice::None),
+    ]
+    .into_iter()
+    .map(|(key, label, icon_path, choice)| IconOption {
+        key,
+        label,
+        icon_path,
+        selected: icons.gpu == choice,
+        command: UiCommand::SetGpuIcon { icon: choice },
+    })
+    .collect()
+}
+
+fn cpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
+    [
+        (
+            "processor",
+            "Processador",
+            Some("icons/cpu.svg"),
+            CpuIconChoice::Processor,
+        ),
+        (
+            "circuit",
+            "Circuito",
+            Some("icons/cpu-circuit.svg"),
+            CpuIconChoice::Circuit,
+        ),
+        (
+            "thermometer",
+            "Termômetro",
+            Some("icons/thermometer.svg"),
+            CpuIconChoice::Thermometer,
+        ),
+        ("none", "Nenhum", None, CpuIconChoice::None),
+    ]
+    .into_iter()
+    .map(|(key, label, icon_path, choice)| IconOption {
+        key,
+        label,
+        icon_path,
+        selected: icons.cpu == choice,
+        command: UiCommand::SetCpuIcon { icon: choice },
+    })
+    .collect()
+}
+
+fn weather_icon_options(icons: IconConfig, weather: WeatherIcon) -> Vec<IconOption> {
+    [
+        (
+            "standard",
+            "Padrão",
+            Some(weather_icon_path(weather)),
+            WeatherIconChoice::Standard,
+        ),
+        ("none", "Nenhum", None, WeatherIconChoice::None),
+    ]
+    .into_iter()
+    .map(|(key, label, icon_path, mode)| IconOption {
+        key,
+        label,
+        icon_path,
+        selected: icons.weather == mode,
+        command: UiCommand::SetWeatherIcon { mode },
+    })
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_segmented_card(
+    app: &mut PanelApp,
+    window: &Window,
+    palette: &Palette,
+    cx: &mut Context<PanelApp>,
+    label: &'static str,
+    group_label: &'static str,
+    options: Vec<IconOption>,
+    disabled: bool,
+    focus_prefix: &'static str,
+) -> AnyElement {
+    let handles: Vec<_> = options
+        .iter()
+        .map(|option| app.handle(format!("focus-{focus_prefix}-{}", option.key), cx))
+        .collect();
+    let commands: Vec<UiCommand> = options
+        .iter()
+        .map(|option| option.command.clone())
+        .collect();
+    let mut elements = Vec::with_capacity(options.len());
+    for (index, option) in options.iter().enumerate() {
+        let id = format!("{focus_prefix}-{}", option.key);
+        let handle = handles[index].clone();
+        let el = segmented_icon_option(
+            id,
+            option.label,
+            option.icon_path,
+            option.selected,
+            palette,
+            Some(&handle),
+            handle.is_focused(window),
+            disabled,
+        );
+        let el = app.wire_command(el, disabled, commands[index].clone(), cx);
+        let el = app.wire_arrow_nav(
+            el,
+            disabled,
+            handles.clone(),
+            {
+                let commands = commands.clone();
+                move |this, target, cx| {
+                    this.dispatch_command(commands[target].clone(), cx);
+                }
+            },
+            cx,
+        );
+        elements.push(el);
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(20.0))
+                .text_color(palette.text)
+                .child(label),
+        )
+        .child(segmented_group(
+            format!("seg-{focus_prefix}"),
+            palette,
+            group_label,
+            elements,
+        ))
+        .into_any_element()
 }
 
 fn helper_section(
@@ -401,6 +567,66 @@ pub(crate) fn render(
             .gap(px(8.0))
             .child(section_title("Aparência", palette))
             .child(card(palette).child(theme_row))
+            .into_any_element(),
+    );
+
+    // Ícones
+    let gpu_icon_disabled = app.view.is_pending(&ControlKey::GpuIcon);
+    let gpu_icon_group = icon_segmented_card(
+        app,
+        window,
+        palette,
+        cx,
+        "Ícone da GPU",
+        "Ícone da GPU",
+        gpu_icon_options(snapshot.config.icons),
+        gpu_icon_disabled,
+        "gpu-icon",
+    );
+    let cpu_icon_disabled = app.view.is_pending(&ControlKey::CpuIcon);
+    let cpu_icon_group = icon_segmented_card(
+        app,
+        window,
+        palette,
+        cx,
+        "Ícone da CPU",
+        "Ícone da CPU",
+        cpu_icon_options(snapshot.config.icons),
+        cpu_icon_disabled,
+        "cpu-icon",
+    );
+    let weather_icon_disabled = app.view.is_pending(&ControlKey::WeatherIcon);
+    let weather_icon_group = icon_segmented_card(
+        app,
+        window,
+        palette,
+        cx,
+        "Ícones do clima",
+        "Ícones do clima",
+        weather_icon_options(snapshot.config.icons, snapshot.weather.icon),
+        weather_icon_disabled,
+        "weather-icon",
+    );
+    sections.push(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(8.0))
+            .child(section_title("Ícones", palette))
+            .child(
+                card(palette)
+                    .gap(px(14.0))
+                    .child(gpu_icon_group)
+                    .child(div().h(px(1.0)).w_full().bg(palette.border))
+                    .child(cpu_icon_group)
+                    .child(div().h(px(1.0)).w_full().bg(palette.border))
+                    .child(weather_icon_group)
+                    .child(secondary(
+                        "A escolha vale para a barra, a prévia e os ícones da bandeja.",
+                        palette,
+                    )),
+            )
             .into_any_element(),
     );
 
@@ -701,4 +927,139 @@ pub(crate) fn render(
         .gap(px(20.0))
         .children(sections)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_icon_options_cover_approved_choices_and_selection() {
+        let mut icons = IconConfig::default();
+        let options = gpu_icon_options(icons);
+        let summary: Vec<(&str, &str, Option<&str>)> = options
+            .iter()
+            .map(|option| (option.key, option.label, option.icon_path))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("card", "Placa", Some("icons/gpu.svg")),
+                ("fan", "Ventoinha", Some("icons/gpu-fan.svg")),
+                ("thermometer", "Termômetro", Some("icons/thermometer.svg")),
+                ("none", "Nenhum", None),
+            ]
+        );
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![true, false, false, false]
+        );
+        assert_eq!(
+            options[1].command,
+            UiCommand::SetGpuIcon {
+                icon: GpuIconChoice::Fan
+            }
+        );
+        assert_eq!(
+            options[3].command,
+            UiCommand::SetGpuIcon {
+                icon: GpuIconChoice::None
+            }
+        );
+
+        icons.gpu = GpuIconChoice::Fan;
+        let options = gpu_icon_options(icons);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn cpu_icon_options_cover_approved_choices_and_selection() {
+        let mut icons = IconConfig::default();
+        let options = cpu_icon_options(icons);
+        let summary: Vec<(&str, &str, Option<&str>)> = options
+            .iter()
+            .map(|option| (option.key, option.label, option.icon_path))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("processor", "Processador", Some("icons/cpu.svg")),
+                ("circuit", "Circuito", Some("icons/cpu-circuit.svg")),
+                ("thermometer", "Termômetro", Some("icons/thermometer.svg")),
+                ("none", "Nenhum", None),
+            ]
+        );
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![true, false, false, false]
+        );
+        assert_eq!(
+            options[1].command,
+            UiCommand::SetCpuIcon {
+                icon: CpuIconChoice::Circuit
+            }
+        );
+
+        icons.cpu = CpuIconChoice::Circuit;
+        let options = cpu_icon_options(icons);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn weather_icon_options_preview_current_condition_and_allow_none() {
+        let mut icons = IconConfig::default();
+        let options = weather_icon_options(icons, WeatherIcon::Rain);
+        let summary: Vec<(&str, &str, Option<&str>)> = options
+            .iter()
+            .map(|option| (option.key, option.label, option.icon_path))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("standard", "Padrão", Some("icons/rain.svg")),
+                ("none", "Nenhum", None),
+            ]
+        );
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![true, false]
+        );
+        assert_eq!(
+            options[1].command,
+            UiCommand::SetWeatherIcon {
+                mode: WeatherIconChoice::None
+            }
+        );
+
+        icons.weather = WeatherIconChoice::None;
+        let options = weather_icon_options(icons, WeatherIcon::Rain);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![false, true]
+        );
+    }
 }
