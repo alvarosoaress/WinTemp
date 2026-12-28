@@ -39,8 +39,15 @@ pub const MENU_OPEN_SETTINGS: usize = 1;
 pub const MENU_REFRESH_NOW: usize = 2;
 /// Identificador do item "Sair" no menu de contexto.
 pub const MENU_QUIT: usize = 3;
+/// Identificador do item "Redefinir posição" no menu de contexto.
+pub const MENU_RESET_POSITION: usize = 4;
 /// Rótulos dos itens do menu, na ordem dos identificadores.
-pub const MENU_LABELS: [&str; 3] = ["Abrir configurações", "Atualizar agora", "Sair"];
+pub const MENU_LABELS: [&str; 4] = [
+    "Abrir configurações",
+    "Atualizar agora",
+    "Sair",
+    "Redefinir posição",
+];
 
 /// Converte o identificador escolhido no menu nativo no evento do backend.
 pub fn menu_event(id: usize) -> Option<TaskbarEvent> {
@@ -48,6 +55,7 @@ pub fn menu_event(id: usize) -> Option<TaskbarEvent> {
         MENU_OPEN_SETTINGS => Some(TaskbarEvent::OpenSettingsRequested),
         MENU_REFRESH_NOW => Some(TaskbarEvent::RefreshRequested),
         MENU_QUIT => Some(TaskbarEvent::QuitRequested),
+        MENU_RESET_POSITION => Some(TaskbarEvent::ResetPositionRequested),
         _ => None,
     }
 }
@@ -272,6 +280,7 @@ pub fn show_context_menu(owner: HWND) -> Option<TaskbarEvent> {
         append_item(menu, MF_STRING, MENU_OPEN_SETTINGS, MENU_LABELS[0]);
         append_item(menu, MF_STRING, MENU_REFRESH_NOW, MENU_LABELS[1]);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        append_item(menu, MF_STRING, MENU_RESET_POSITION, MENU_LABELS[3]);
         append_item(menu, MF_STRING, MENU_QUIT, MENU_LABELS[2]);
 
         let mut point = POINT::default();
@@ -335,8 +344,12 @@ mod tests {
             Some(TaskbarEvent::RefreshRequested)
         );
         assert_eq!(menu_event(MENU_QUIT), Some(TaskbarEvent::QuitRequested));
+        assert_eq!(
+            menu_event(MENU_RESET_POSITION),
+            Some(TaskbarEvent::ResetPositionRequested)
+        );
         assert_eq!(menu_event(0), None);
-        assert_eq!(menu_event(4), None);
+        assert_eq!(menu_event(5), None);
         assert_eq!(menu_event(usize::MAX), None);
     }
 
@@ -345,9 +358,15 @@ mod tests {
         assert_eq!(MENU_OPEN_SETTINGS, 1);
         assert_eq!(MENU_REFRESH_NOW, 2);
         assert_eq!(MENU_QUIT, 3);
+        assert_eq!(MENU_RESET_POSITION, 4);
         assert_eq!(
             MENU_LABELS,
-            ["Abrir configurações", "Atualizar agora", "Sair"]
+            [
+                "Abrir configurações",
+                "Atualizar agora",
+                "Sair",
+                "Redefinir posição"
+            ]
         );
     }
 
@@ -361,6 +380,13 @@ mod tests {
             TaskbarEvent::QuitRequested,
             TaskbarEvent::HoverChanged(Some(IndicatorKind::Cpu)),
             TaskbarEvent::HoverChanged(None),
+            TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 240,
+            },
+            TaskbarEvent::ResetPositionRequested,
+            TaskbarEvent::DisplayChanged,
+            TaskbarEvent::Resumed,
         ];
         assert_eq!(
             events[0],
@@ -372,5 +398,31 @@ mod tests {
         );
         assert_ne!(events[1], TaskbarEvent::SegmentClicked(IndicatorKind::Cpu));
         assert_eq!(events[6], TaskbarEvent::HoverChanged(None));
+        assert_eq!(
+            events[7],
+            TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 240,
+            }
+        );
+        assert_ne!(
+            events[7],
+            TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 241,
+            }
+        );
+        assert_ne!(
+            events[7],
+            TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY1".into(),
+                gap_dip: 240,
+            }
+        );
+        assert_eq!(events[8], TaskbarEvent::ResetPositionRequested);
+        assert_ne!(events[8], TaskbarEvent::DisplayChanged);
+        assert_eq!(events[9], TaskbarEvent::DisplayChanged);
+        assert_ne!(events[9], TaskbarEvent::Resumed);
+        assert_eq!(events[10], TaskbarEvent::Resumed);
     }
 }

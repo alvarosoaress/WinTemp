@@ -5,6 +5,8 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use monitor_core::config::MonitorChoice;
+use monitor_de_barra::platform::monitor::resolve_taskbar;
 use monitor_de_barra::platform::taskbar::probe::spawn_probe;
 
 #[test]
@@ -15,6 +17,8 @@ fn live_probe_prints_snapshot() {
     let handle = spawn_probe(move |snapshot| {
         let _ = sender.send(snapshot);
     });
+    let target = resolve_taskbar(&MonitorChoice::Primary);
+    handle.set_taskbar(target.map(|t| t.hwnd.0 as isize));
 
     let snapshot = receiver
         .recv_timeout(Duration::from_secs(4))

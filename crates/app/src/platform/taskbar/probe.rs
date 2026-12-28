@@ -5,6 +5,7 @@
 //! snapshot e posiciona a faixa. Todas as coordenadas do snapshot são relativas ao
 //! cliente da barra, não à tela.
 
+use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,10 +24,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, FindWindowW, GetClassNameW, GetClientRect, GetParent, GetWindowRect,
-    IsWindow, IsWindowVisible,
+    EnumChildWindows, GetClassNameW, GetClientRect, GetParent, GetWindowRect, IsWindow,
+    IsWindowVisible,
 };
-use windows::core::{BOOL, BSTR, IUnknown, PCWSTR};
+use windows::core::{BOOL, BSTR, IUnknown};
 
 use super::placement::{Orientation, Rect};
 
@@ -285,6 +286,7 @@ struct ProbeState {
     generation: u64,
     stop: bool,
     active: bool,
+    taskbar: Option<isize>,
 }
 
 fn lock_state(shared: &Shared) -> MutexGuard<'_, ProbeState> {
@@ -323,6 +325,16 @@ impl ProbeHandle {
             self.shared.condvar.notify_all();
         }
     }
+
+    /// Define a janela da barra de tarefas a medir; `None` pausa os snapshots.
+    pub fn set_taskbar(&self, taskbar: Option<isize>) {
+        let mut state = lock_state(&self.shared);
+        if state.taskbar != taskbar {
+            state.taskbar = taskbar;
+            state.generation = state.generation.wrapping_add(1);
+            self.shared.condvar.notify_all();
+        }
+    }
 }
 
 impl Drop for ProbeHandle {
@@ -356,6 +368,7 @@ pub fn spawn_probe_with_config(
             generation: 0,
             stop: false,
             active: true,
+            taskbar: None,
         }),
         condvar: Condvar::new(),
     });
@@ -391,14 +404,18 @@ fn probe_worker(
             break;
         }
         first = false;
-        {
+        let (stop, taskbar) = {
             let state = lock_state(&shared);
-            if state.stop {
-                break;
-            }
             seen_generation = state.generation;
+            (state.stop, state.taskbar)
+        };
+        if stop {
+            break;
         }
-        if let Some(snapshot) = take_snapshot(&uia) {
+        let Some(raw) = taskbar.filter(|&raw| raw != 0) else {
+            continue;
+        };
+        if let Some(snapshot) = take_snapshot(&uia, HWND(raw as *mut c_void)) {
             sink(snapshot);
         }
     }
@@ -465,8 +482,10 @@ fn create_uia() -> Option<IUIAutomation> {
     }
 }
 
-fn take_snapshot(uia: &IUIAutomation) -> Option<GeometrySnapshot> {
-    let taskbar = find_taskbar()?;
+fn take_snapshot(uia: &IUIAutomation, taskbar: HWND) -> Option<GeometrySnapshot> {
+    if taskbar.0.is_null() || !unsafe { IsWindow(Some(taskbar)) }.as_bool() {
+        return None;
+    }
 
     let mut client = RECT::default();
     unsafe { GetClientRect(taskbar, &mut client) }.ok()?;
@@ -492,44 +511,6 @@ fn take_snapshot(uia: &IUIAutomation) -> Option<GeometrySnapshot> {
     snapshot.orientation = detect_orientation(taskbar);
     snapshot.captured_at = Instant::now();
     Some(snapshot)
-}
-
-fn find_taskbar() -> Option<HWND> {
-    let class = wide("Shell_TrayWnd");
-    let taskbar = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
-    if taskbar.0.is_null() || !unsafe { IsWindow(Some(taskbar)) }.as_bool() {
-        return None;
-    }
-    has_descendant_class(taskbar, "TrayNotifyWnd").then_some(taskbar)
-}
-
-struct DescendantSearch {
-    class_name: &'static str,
-    found: bool,
-}
-
-unsafe extern "system" fn descendant_search_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let search = unsafe { &mut *(lparam.0 as *mut DescendantSearch) };
-    if window_class(hwnd).eq_ignore_ascii_case(search.class_name) {
-        search.found = true;
-        return BOOL(0);
-    }
-    BOOL(1)
-}
-
-fn has_descendant_class(parent: HWND, class_name: &'static str) -> bool {
-    let mut search = DescendantSearch {
-        class_name,
-        found: false,
-    };
-    unsafe {
-        let _ = EnumChildWindows(
-            Some(parent),
-            Some(descendant_search_proc),
-            LPARAM(&mut search as *mut DescendantSearch as isize),
-        );
-    }
-    search.found
 }
 
 struct ChildCollect {
@@ -707,10 +688,6 @@ fn screen_rect_to_client(rect: RECT, origin: POINT) -> Rect {
         right: rect.right.saturating_sub(origin.x),
         bottom: rect.bottom.saturating_sub(origin.y),
     }
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(test)]

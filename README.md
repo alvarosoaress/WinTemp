@@ -26,15 +26,22 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
   próprios (placa, ventoinha, termômetro, circuito, ícone do clima ou nenhum), separadores
   e cores de atenção a partir de 80 °C e de perigo a partir de 90 °C. Sem leitura, aparece
   `—` e o motivo na dica; nunca um valor inventado ou `0 °C`.
+- **Posição na barra:** escolha o monitor em **Sistema → Posição dos indicadores →
+  Monitor** (“Principal” ou qualquer monitor detectado). Segure o botão esquerdo na faixa e
+  arraste para a esquerda ou direita; solte para salvar a distância em DIP, por monitor.
+  Clique direito → “Redefinir posição” encosta a faixa de volta na bandeja. Se o monitor
+  escolhido sumir ou não tiver barra de tarefas, a faixa vai para o monitor principal e
+  volta quando ele reaparecer; a escolha salva é mantida.
 - **Fallback para a bandeja:** sem vão por 3 s, a faixa some e entram ícones numéricos
-  (um por indicador visível) ou um ícone único com o valor mais quente. A faixa só volta
-  depois de 3 snapshots válidos do mesmo modo cobrindo pelo menos 10 s. O modo “Ícones da
-  bandeja” fica na bandeja até você trocar.
+  (um por indicador visível) ou um ícone único com o valor mais quente. A volta automática,
+  quando o vão reaparece, exige 3 snapshots válidos do mesmo modo cobrindo pelo menos 10 s.
+  O modo “Ícones da bandeja” fica na bandeja até você trocar; ao escolher “Na barra de
+  tarefas”, a faixa volta na hora no monitor escolhido se houver vão.
 - **Painel de configurações:** três abas (Painel, Clima, Sistema) para ordem e
   visibilidade dos indicadores, intervalos de sensores (2, 5 ou 10 s) e clima (15, 30 ou
   60 min), “Atualizar agora”, tema Claro/Escuro/Sistema, ícones da GPU/CPU/clima (incluindo
-  nenhum ícone), “Iniciar com o Windows”, posição dos indicadores, estilo do fallback,
-  localização manual ou por IP e o auxiliar de CPU.
+  nenhum ícone), “Iniciar com o Windows”, posição dos indicadores (barra/bandeja e
+  monitor), estilo do fallback, localização manual ou por IP e o auxiliar de CPU.
 - **Clima sem chave de API:** dados atuais da Open-Meteo; busca de cidades por nome; a
   localização por IP só é usada depois de você escolher “Detectar por IP” e confirmar
   “Detectar”. Com localização não definida, o app não consulta nenhum provedor de IP.
@@ -103,8 +110,13 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
 - Teclado: Tab/Shift+Tab percorrem os controles, setas trocam abas e opções, Enter/Espaço
   ativam, Ctrl+1/2/3 trocam de aba, F5 atualiza e Esc fecha.
 - A faixa é uma janela filha da barra de tarefas. Clique nos segmentos para abrir a aba
-  correspondente (GPU/CPU → Painel, clima → Clima); clique direito abre o menu nativo;
-  passar o mouse mostra a dica com a leitura completa.
+  correspondente (GPU/CPU → Painel, clima → Clima); segurar e arrastar a faixa a move ao
+  longo da barra (soltar salva a distância por monitor); clique direito abre o menu nativo,
+  com “Redefinir posição”; passar o mouse mostra a dica com a leitura completa.
+- Em **Sistema → Posição dos indicadores → Monitor**, escolha “Principal” ou um monitor
+  detectado. Se o monitor escolhido não estiver conectado ou não tiver barra de tarefas, o
+  painel avisa e a faixa usa o monitor principal, mantendo a escolha salva para quando ele
+  voltar.
 
 ## Auxiliar de CPU e PawnIO (opcional)
 
@@ -152,13 +164,20 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   por fórmulas públicas, mas não foi validada em hardware nesta máquina.
 - **Windows 10 22H2 não confirmado.** Existe caminho de fallback, sem promessa de faixa e
   sem validação em VM ou PC real.
-- **Barra vertical, monitores secundários, Start11 e ARM64 ficam fora da v1.** A faixa só
-  é posicionada em barra horizontal (inferior ou superior) do monitor principal; em
-  orientação vertical ou não suportada, o app cai para os ícones da bandeja. Não há build
-  ARM64.
+- **Barra vertical, Start11 e ARM64 ficam fora da v1.** A faixa é posicionada em uma das
+  barras de tarefas horizontais (inferior ou superior) do monitor escolhido no painel; em
+  barras verticais ou orientação não suportada, o app cai para os ícones da bandeja. Não
+  há build ARM64.
+- **Identidade do monitor por `\\.\DISPLAYn`.** O Windows pode reatribuir esse nome ao
+  trocar cabos ou portas, drivers ou a topologia de telas; o monitor escolhido e as
+  posições salvas por dispositivo podem então apontar para outro painel. Nesse caso,
+  selecione o monitor de novo em **Sistema → Posição dos indicadores → Monitor**. O
+  design aprovado usa o nome do dispositivo de exibição, sem identificador estável de
+  hardware.
 - **Validação manual pendente:** instalação/remoção real do auxiliar com UAC, reinício do
-  Explorer, suspensão/retomada ao vivo, DPI 150%, taxa de atualização diferente de 180 Hz,
-  tema claro real da barra, Alto Contraste ao vivo e Narrador com áudio. Veja a matriz em
+  Explorer, suspensão/retomada ao vivo, DPI 150%, dois monitores com DPI diferente e barra
+  secundária ao vivo, taxa de atualização diferente de 180 Hz, tema claro real da barra,
+  Alto Contraste ao vivo e Narrador com áudio. Veja a matriz em
   [docs/TESTING.md](docs/TESTING.md).
 - **GPUI fixado em `=0.3.0`.** O painel usa os crates oficiais `gpui` e `gpui_platform`
   0.3.0 (pré-1.0), sem forks. O processo do painel só existe enquanto a janela está aberta.

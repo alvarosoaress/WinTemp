@@ -8,8 +8,8 @@ use monitor_core::config::{
 };
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{
-    IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState, UNAVAILABLE_TEXT,
-    UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
+    IndicatorKind, IndicatorState, IndicatorView, MonitorInfo, PlacementMode, ReadingState,
+    UNAVAILABLE_TEXT, UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
 };
 use monitor_core::ui_ipc::{
     AppSnapshot, AttributionLink, ConfigLoadStatus, HelperStatus, ReadingsView, SaveStatus,
@@ -56,6 +56,7 @@ pub struct AppSnapshotInput<'a> {
     pub save_status: &'a SaveStatus,
     pub config_load_status: &'a ConfigLoadStatus,
     pub config: &'a Config,
+    pub monitors: &'a [MonitorInfo],
     pub readings: &'a ReadingsView,
     pub weather: &'a WeatherView,
     pub helper: &'a HelperStatus,
@@ -156,6 +157,7 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
         config_load_status: input.config_load_status.clone(),
         config: input.config.clone(),
         indicators,
+        monitors: input.monitors.to_vec(),
         readings: input.readings.clone(),
         weather: input.weather.clone(),
         helper: input.helper.clone(),
@@ -337,6 +339,10 @@ pub fn validate_command(
         UiCommand::SetTrayMode { mode } => Ok(ConfigChange::Config(validate_candidate(
             config,
             |candidate| candidate.tray.mode = *mode,
+        )?)),
+        UiCommand::SetMonitor { monitor } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.tray.monitor = monitor.clone(),
         )?)),
         UiCommand::SetFallbackIconMode { mode } => Ok(ConfigChange::Config(validate_candidate(
             config,
@@ -654,10 +660,10 @@ pub fn attribution_links(place: Option<&Place>, helper: &HelperStatus) -> Vec<At
 mod tests {
     use super::*;
     use monitor_core::config::{
-        CpuIconChoice, FallbackIconMode, GpuIconChoice, RefreshKind, Theme, TrayMode,
-        WeatherIconChoice,
+        CpuIconChoice, FallbackIconMode, GpuIconChoice, MonitorChoice, RefreshKind, Theme,
+        TrayMode, WeatherIconChoice,
     };
-    use monitor_core::domain::IconKind;
+    use monitor_core::domain::{IconKind, MonitorInfo};
     use monitor_core::weather::{WEATHER_CACHE_SCHEMA, WeatherProviderId};
 
     fn manual_place() -> Place {
@@ -727,6 +733,7 @@ mod tests {
             helper: &helper,
             placement_mode: PlacementMode::Full,
             startup_effective: false,
+            monitors: &[],
         })
     }
 
@@ -890,6 +897,7 @@ mod tests {
             helper: &helper,
             placement_mode: PlacementMode::Full,
             startup_effective: false,
+            monitors: &[],
         });
         assert!(
             snapshot
@@ -909,6 +917,7 @@ mod tests {
             helper: &helper,
             placement_mode: PlacementMode::Full,
             startup_effective: false,
+            monitors: &[],
         });
         assert!(
             snapshot
@@ -937,6 +946,67 @@ mod tests {
             }),
         );
         assert_eq!(candidate.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn set_monitor_command_updates_tray_and_snapshot_monitors() {
+        let monitors = vec![
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY1".to_string(),
+                label: "Monitor 1 · 1920×1080 (principal)".to_string(),
+                primary: true,
+                has_taskbar: true,
+            },
+            MonitorInfo {
+                device: "\\\\.\\DISPLAY2".to_string(),
+                label: "Monitor 2 · 2560×1440".to_string(),
+                primary: false,
+                has_taskbar: true,
+            },
+        ];
+        let config = Config::default();
+        let command = UiCommand::SetMonitor {
+            monitor: MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string(),
+            },
+        };
+        let change = validate_command(&config, &command, 0, None).unwrap();
+        let ConfigChange::Config(candidate) = change else {
+            panic!("esperado ConfigChange::Config");
+        };
+        assert_eq!(
+            candidate.tray.monitor,
+            MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string()
+            }
+        );
+        assert_eq!(
+            config.tray.monitor,
+            MonitorChoice::Primary,
+            "original intacto"
+        );
+
+        let readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: reading_ok(52.0),
+        };
+        let weather = test_weather_view();
+        let save_status = SaveStatus::Idle;
+        let load_status = ConfigLoadStatus::Normal;
+        let helper = derive_helper_status(&readings.cpu);
+        let snapshot = build_snapshot(&AppSnapshotInput {
+            version: "0.1.0",
+            save_status: &save_status,
+            config_load_status: &load_status,
+            config: &candidate,
+            readings: &readings,
+            weather: &weather,
+            helper: &helper,
+            placement_mode: PlacementMode::Full,
+            startup_effective: false,
+            monitors: &monitors,
+        });
+        assert_eq!(snapshot.monitors, monitors);
     }
 
     #[test]
@@ -1482,6 +1552,7 @@ mod tests {
                 helper: &helper,
                 placement_mode: PlacementMode::Full,
                 startup_effective: effective,
+                monitors: &[],
             });
             assert_eq!(snapshot.startup_effective, effective);
         }

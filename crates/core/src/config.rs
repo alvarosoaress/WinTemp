@@ -3,14 +3,21 @@
 //! O JSON é legível e os campos são validados antes de qualquer gravação.
 //! Este módulo não acessa disco; quem persiste é [`crate::config_store`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{IconKind, IndicatorKind, WeatherIcon};
+use crate::domain::{IconKind, IndicatorKind, MonitorInfo, WeatherIcon};
 
 /// Versão de schema gravada por esta build.
 pub const CURRENT_SCHEMA: u32 = 1;
+
+/// Tamanho máximo, em caracteres, de um nome de dispositivo de monitor.
+pub const MAX_MONITOR_DEVICE_LEN: usize = 128;
+
+/// Distância máxima, em DIP, entre a faixa e a bandeja.
+pub const MAX_POSITION_DIP: i32 = 10_000;
 
 /// Intervalos aceitos para a leitura dos sensores, em segundos.
 pub const SENSOR_INTERVALS_SECS: [u32; 3] = [2, 5, 10];
@@ -84,8 +91,31 @@ impl Config {
         if let LocationSetting::Manual { place } = &self.weather.location {
             place.validate()?;
         }
+        if let MonitorChoice::Specific { device } = &self.tray.monitor
+            && !valid_monitor_device(device)
+        {
+            return Err(ConfigError::InvalidMonitor);
+        }
+        for (device, gap) in &self.tray.positions {
+            if !valid_position_key(device) || !(0..=MAX_POSITION_DIP).contains(gap) {
+                return Err(ConfigError::InvalidTrayPosition);
+            }
+        }
         Ok(())
     }
+}
+
+fn valid_monitor_device(device: &str) -> bool {
+    !device.trim().is_empty()
+        && device.trim() == device
+        && !device.chars().any(char::is_control)
+        && device.chars().count() <= MAX_MONITOR_DEVICE_LEN
+}
+
+fn valid_position_key(key: &str) -> bool {
+    !key.trim().is_empty()
+        && !key.chars().any(char::is_control)
+        && key.chars().count() <= MAX_MONITOR_DEVICE_LEN
 }
 
 /// Ícone alternativo da GPU.
@@ -337,12 +367,91 @@ pub enum FallbackIconMode {
     Single,
 }
 
+/// Escolha do monitor em que a faixa aparece.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum MonitorChoice {
+    #[default]
+    Primary,
+    Specific {
+        device: String,
+    },
+}
+
+impl Serialize for MonitorChoice {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        match self {
+            Self::Primary => serializer.serialize_str("primary"),
+            Self::Specific { device } => {
+                let mut state = serializer.serialize_struct("MonitorChoice", 2)?;
+                state.serialize_field("type", "specific")?;
+                state.serialize_field("device", device)?;
+                state.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MonitorChoice {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Named(String),
+            Tagged {
+                #[serde(rename = "type")]
+                kind: String,
+                #[serde(default)]
+                device: Option<String>,
+            },
+        }
+
+        use serde::de::Error;
+        match Repr::deserialize(deserializer)? {
+            Repr::Named(kind) if kind == "primary" => Ok(Self::Primary),
+            Repr::Tagged { kind, .. } if kind == "primary" => Ok(Self::Primary),
+            Repr::Tagged {
+                kind,
+                device: Some(device),
+            } if kind == "specific" => Ok(Self::Specific { device }),
+            Repr::Named(kind) | Repr::Tagged { kind, .. } => Err(D::Error::custom(format!(
+                "escolha de monitor inválida: {kind}"
+            ))),
+        }
+    }
+}
+
+/// Resolve o dispositivo de exibição efetivo para a escolha.
+///
+/// `Specific` usa o dispositivo escolhido quando detectado; se sumiu, cai no
+/// monitor principal. Lista vazia resulta em `None`.
+pub fn resolve_monitor_device(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Option<String> {
+    let selected = match choice {
+        MonitorChoice::Primary => monitors.iter().find(|monitor| monitor.primary),
+        MonitorChoice::Specific { device } => {
+            let exact = monitors.iter().find(|monitor| monitor.device == *device);
+            exact.or_else(|| monitors.iter().find(|monitor| monitor.primary))
+        }
+    };
+    selected.map(|monitor| monitor.device.clone())
+}
+
 /// Preferências da bandeja e do fallback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrayConfig {
     pub mode: TrayMode,
     pub fallback_icon_mode: FallbackIconMode,
+    #[serde(default)]
+    pub monitor: MonitorChoice,
+    #[serde(default)]
+    pub positions: BTreeMap<String, i32>,
 }
 
 /// Início com o Windows. O estado efetivo é conferido no registro.
@@ -379,6 +488,8 @@ pub enum ConfigError {
     InvalidIndicatorOrder,
     InvalidPlaceName,
     InvalidPlaceCoordinates,
+    InvalidMonitor,
+    InvalidTrayPosition,
 }
 
 impl fmt::Display for ConfigError {
@@ -406,6 +517,15 @@ impl fmt::Display for ConfigError {
             Self::InvalidPlaceCoordinates => {
                 write!(f, "as coordenadas da cidade estão fora da faixa válida")
             }
+            Self::InvalidMonitor => {
+                write!(f, "o monitor escolhido é inválido")
+            }
+            Self::InvalidTrayPosition => {
+                write!(
+                    f,
+                    "a posição da faixa é inválida (monitor desconhecido ou distância fora de 0 a {MAX_POSITION_DIP} DIP)"
+                )
+            }
         }
     }
 }
@@ -415,7 +535,16 @@ impl std::error::Error for ConfigError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{IconKind, IndicatorKind, WeatherIcon};
+    use crate::domain::{IconKind, IndicatorKind, MonitorInfo, WeatherIcon};
+
+    fn monitor_info(device: &str, primary: bool) -> MonitorInfo {
+        MonitorInfo {
+            device: device.to_string(),
+            label: format!("Monitor para {device}"),
+            primary,
+            has_taskbar: true,
+        }
+    }
 
     fn manual_place() -> Place {
         Place {
@@ -792,6 +921,177 @@ mod tests {
                 cpu: CpuIconChoice::Processor,
                 weather: WeatherIconChoice::Standard,
             }
+        );
+    }
+
+    #[test]
+    fn monitor_and_positions_default_to_primary_and_empty() {
+        let tray = Config::default().tray;
+        assert_eq!(tray.monitor, MonitorChoice::Primary);
+        assert!(tray.positions.is_empty());
+    }
+
+    #[test]
+    fn monitor_choice_serializes_primary_and_specific() {
+        use serde_json::json;
+
+        assert_eq!(
+            serde_json::to_value(MonitorChoice::Primary).unwrap(),
+            json!("primary")
+        );
+        assert_eq!(
+            serde_json::to_value(MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string(),
+            })
+            .unwrap(),
+            json!({"type": "specific", "device": "\\\\.\\DISPLAY2"})
+        );
+        for choice in [
+            MonitorChoice::Primary,
+            MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string(),
+            },
+        ] {
+            let json = serde_json::to_string(&choice).unwrap();
+            assert_eq!(
+                serde_json::from_str::<MonitorChoice>(&json).unwrap(),
+                choice
+            );
+        }
+    }
+
+    #[test]
+    fn tray_monitor_and_positions_roundtrip_and_old_config_keeps_defaults() {
+        let json = r#"{"theme":"dark","tray":{"monitor":{"type":"specific","device":"\\\\.\\DISPLAY2"},"positions":{"\\\\.\\DISPLAY2":240}}}"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            cfg.tray.monitor,
+            MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string(),
+            }
+        );
+        assert_eq!(cfg.tray.positions.get("\\\\.\\DISPLAY2"), Some(&240));
+        let encoded = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(back, cfg);
+
+        let old: Config = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.tray.monitor, MonitorChoice::Primary);
+        assert!(old.tray.positions.is_empty());
+    }
+
+    #[test]
+    fn validate_accepts_valid_monitor_and_positions() {
+        let mut cfg = Config::default();
+        cfg.tray.monitor = MonitorChoice::Specific {
+            device: "\\\\.\\DISPLAY1".to_string(),
+        };
+        assert_eq!(cfg.clone().validate(), Ok(()));
+
+        for gap in [0, 240, MAX_POSITION_DIP] {
+            cfg.tray
+                .positions
+                .insert("\\\\.\\DISPLAY1".to_string(), gap);
+            assert_eq!(cfg.clone().validate(), Ok(()), "gap {gap} deveria valer");
+        }
+
+        cfg.tray.monitor = MonitorChoice::Specific {
+            device: "x".repeat(MAX_MONITOR_DEVICE_LEN),
+        };
+        cfg.tray.positions.clear();
+        assert_eq!(cfg.clone().validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_monitor_choices() {
+        let invalid = [
+            String::new(),
+            "   ".to_string(),
+            "\\\\.\\DISPLAY\u{0007}1".to_string(),
+            "x".repeat(MAX_MONITOR_DEVICE_LEN + 1),
+            "\\\\.\\DISPLAY1 ".to_string(),
+            " \\\\.\\DISPLAY1".to_string(),
+        ];
+        for device in invalid {
+            let mut cfg = Config::default();
+            cfg.tray.monitor = MonitorChoice::Specific {
+                device: device.clone(),
+            };
+            assert_eq!(
+                cfg.validate(),
+                Err(ConfigError::InvalidMonitor),
+                "device {device:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_tray_positions() {
+        let mut cfg = Config::default();
+        for gap in [-1, MAX_POSITION_DIP + 1, i32::MIN, i32::MAX] {
+            cfg.tray
+                .positions
+                .insert("\\\\.\\DISPLAY1".to_string(), gap);
+            assert_eq!(
+                cfg.clone().validate(),
+                Err(ConfigError::InvalidTrayPosition),
+                "gap {gap}"
+            );
+        }
+
+        for key in [
+            String::new(),
+            "   ".to_string(),
+            "\\\\.\\DISPLAY\u{0007}1".to_string(),
+            "x".repeat(MAX_MONITOR_DEVICE_LEN + 1),
+        ] {
+            let mut cfg = Config::default();
+            cfg.tray.positions.insert(key.clone(), 0);
+            assert_eq!(
+                cfg.clone().validate(),
+                Err(ConfigError::InvalidTrayPosition),
+                "key {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_monitor_device_picks_choice_and_falls_back_to_primary() {
+        let monitors = [
+            monitor_info("\\\\.\\DISPLAY1", true),
+            monitor_info("\\\\.\\DISPLAY2", false),
+        ];
+        assert_eq!(
+            resolve_monitor_device(&MonitorChoice::Primary, &monitors),
+            Some("\\\\.\\DISPLAY1".to_string())
+        );
+        assert_eq!(
+            resolve_monitor_device(
+                &MonitorChoice::Specific {
+                    device: "\\\\.\\DISPLAY2".to_string(),
+                },
+                &monitors,
+            ),
+            Some("\\\\.\\DISPLAY2".to_string())
+        );
+        assert_eq!(
+            resolve_monitor_device(
+                &MonitorChoice::Specific {
+                    device: "\\\\.\\DISPLAY9".to_string(),
+                },
+                &monitors,
+            ),
+            Some("\\\\.\\DISPLAY1".to_string())
+        );
+        assert_eq!(resolve_monitor_device(&MonitorChoice::Primary, &[]), None);
+        assert_eq!(
+            resolve_monitor_device(
+                &MonitorChoice::Specific {
+                    device: "\\\\.\\DISPLAY9".to_string(),
+                },
+                &[],
+            ),
+            None
         );
     }
 

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use monitor_core::config::{MAX_POSITION_DIP, MonitorChoice};
 use monitor_core::domain::{IndicatorKind, PlacementMode};
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -22,31 +23,35 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, GWLP_USERDATA,
-    GetMessageW, GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW, MSG,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED,
+    GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer,
+    LoadCursorW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::platform::taskbar::TaskbarEvent;
+use crate::platform::monitor;
 use crate::platform::taskbar::placement::{
-    Placement, PlacementInput, PlacementStabilizer, Size, place,
+    DragTracker, Placement, PlacementInput, PlacementStabilizer, Size, drag_gap_dip,
+    place_with_offset,
 };
 use crate::platform::taskbar::probe::{GeometrySnapshot, ProbeHandle, spawn_probe};
 use crate::platform::taskbar::strip;
+use crate::platform::taskbar::{TaskbarEvent, TaskbarPlacement};
 use crate::render::StripRender;
 use crate::render::strip_view::{BarTheme, StripLayout, StripModel};
 
@@ -57,6 +62,8 @@ pub const HOST_CLASS: &str = "MonitorDeBarra.Host";
 const WM_APP_COMMAND: u32 = WM_APP + 40;
 /// `WM_APP` da thread da barra: há snapshot novo no slot compartilhado.
 const WM_APP_SNAPSHOT: u32 = WM_APP + 41;
+/// `WM_APP` da janela da faixa: solta a captura do mouse fora de empréstimos do estado.
+const WM_APP_RELEASE_CAPTURE: u32 = WM_APP + 42;
 
 const TIMER_TICK: usize = 1;
 const TIMER_RESUME: usize = 2;
@@ -64,8 +71,10 @@ const TIMER_RESUME: usize = 2;
 /// `WM_MOUSELEAVE` (0x02A3); o windows-rs só expõe o valor em `UI::Controls`.
 const WM_MOUSELEAVE: u32 = 675;
 const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONUP: u32 = 0x0205;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 
 /// Intervalo do timer de validação da janela e de posição, em milissegundos.
 const TICK_INTERVAL_MS: u32 = 1000;
@@ -104,6 +113,7 @@ enum HostCommand {
     SetThemeBar(bool),
     RefreshProbe,
     SetTrayOnly(bool),
+    SetPlacement(TaskbarPlacement),
     Shutdown,
 }
 
@@ -157,9 +167,15 @@ impl TaskbarHandle {
     }
 
     /// Modo manual "Ícones da bandeja": `true` força `Hidden` na hora e mantém o
-    /// probe em 5 s; `false` solta a histerese normal.
+    /// probe em 5 s; `false` aplica o próximo snapshot fresco na hora no monitor
+    /// escolhido.
     pub fn set_tray_only(&self, tray_only: bool) {
         self.post(HostCommand::SetTrayOnly(tray_only));
+    }
+
+    /// Define o monitor escolhido e as distâncias salvas por dispositivo.
+    pub fn set_placement(&self, placement: TaskbarPlacement) {
+        self.post(HostCommand::SetPlacement(placement));
     }
 
     /// Encerra a thread da barra, destrói a faixa e a dica e espera a thread terminar.
@@ -265,6 +281,13 @@ impl PlacementGate {
     /// Solta o forçamento do arranque/troca de barra: a histerese normal volta a valer.
     fn clear_force_next(&mut self) {
         self.force_next = false;
+    }
+
+    /// Ao sair do modo manual "Ícones da bandeja", o próximo snapshot fresco vale na
+    /// hora, como no arranque ou na troca de barra. Se não houver vão, esse mesmo
+    /// snapshot devolve `Hidden`; a volta automática posterior continua com histerese.
+    fn release_tray_only(&mut self) {
+        self.force_next = true;
     }
 
     /// Troca de barra (`TaskbarCreated` ou HWND novo): zera geometria, histerese e
@@ -452,6 +475,7 @@ pub(crate) struct HostState {
     strip: Option<HWND>,
     tip: Option<HWND>,
     taskbar: Option<HWND>,
+    target_device: Option<String>,
     taskbar_created: u32,
     model: StripModel,
     theme: BarTheme,
@@ -462,12 +486,16 @@ pub(crate) struct HostState {
     mode: PlacementMode,
     placement: Placement,
     has_placement: bool,
+    placement_settings: TaskbarPlacement,
+    last_geometry: Option<GeometrySnapshot>,
     tray_only: bool,
     modal: ModalState,
     started: Instant,
     hovered: Option<usize>,
     hovered_kind: Option<IndicatorKind>,
     tracking_mouse: bool,
+    drag: Option<DragTracker>,
+    drag_gap_dip: Option<i32>,
     power: PowerCycle,
     dirty: bool,
     window_rect: Option<(i32, i32, i32, i32)>,
@@ -489,6 +517,54 @@ fn mouse_position(lparam: LPARAM) -> (i32, i32) {
     let x = (raw & 0xFFFF) as i16 as i32;
     let y = ((raw >> 16) & 0xFFFF) as i16 as i32;
     (x, y)
+}
+
+/// Resultado da soltura do botão esquerdo sobre a faixa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragRelease {
+    /// Não havia gesto de arrasto ativo (por exemplo, gesto cancelado): ignora.
+    Ignore,
+    /// Pressão abaixo do limiar: é clique, sujeito ao hit-test.
+    Click,
+    /// Arrasto concluído: salva a distância em DIP até a bandeja.
+    Commit { gap_dip: i32 },
+}
+
+impl DragRelease {
+    fn releases_capture(self) -> bool {
+        !matches!(self, Self::Ignore)
+    }
+}
+
+/// Decide o que fazer ao soltar o botão esquerdo, já com o rastreador tomado do estado.
+fn classify_drag_release(tracker: Option<DragTracker>, drag_gap_dip: Option<i32>) -> DragRelease {
+    let Some(tracker) = tracker else {
+        return DragRelease::Ignore;
+    };
+    if !tracker.is_dragging() {
+        return DragRelease::Click;
+    }
+    DragRelease::Commit {
+        gap_dip: drag_gap_dip.unwrap_or(0).clamp(0, MAX_POSITION_DIP),
+    }
+}
+
+/// Entrada de colocação montada a partir de um snapshot de geometria, com a idade
+/// calculada no instante da chamada.
+fn placement_input(snapshot: &GeometrySnapshot) -> PlacementInput {
+    let age_ms = snapshot
+        .captured_at
+        .elapsed()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64;
+    PlacementInput {
+        bar: snapshot.bar,
+        tray_left: snapshot.tray_left,
+        buttons_right: snapshot.buttons_right,
+        occupied: snapshot.occupied.clone(),
+        orientation: snapshot.orientation,
+        snapshot_age_ms: age_ms,
+    }
 }
 
 fn module_instance() -> Option<HINSTANCE> {
@@ -586,6 +662,9 @@ fn host_thread(
     };
     let snapshots: Arc<Mutex<Option<GeometrySnapshot>>> = Arc::new(Mutex::new(None));
     let sink_snapshots = Arc::clone(&snapshots);
+    let initial_target = monitor::resolve_taskbar(&MonitorChoice::Primary);
+    let initial_taskbar = initial_target.as_ref().map(|target| target.hwnd);
+    let target_device = initial_target.map(|target| target.device);
     let state = HostState {
         host,
         commands,
@@ -595,7 +674,8 @@ fn host_thread(
         renderer,
         strip: None,
         tip: None,
-        taskbar: strip::find_taskbar(),
+        taskbar: initial_taskbar,
+        target_device,
         taskbar_created,
         model: StripModel::empty(),
         theme: BarTheme::from_light(system_uses_light_theme()),
@@ -606,12 +686,16 @@ fn host_thread(
         mode: PlacementMode::Hidden,
         placement: hidden_placement(),
         has_placement: false,
+        placement_settings: TaskbarPlacement::default(),
+        last_geometry: None,
         tray_only: false,
         modal: ModalState::default(),
         started: Instant::now(),
         hovered: None,
         hovered_kind: None,
         tracking_mouse: false,
+        drag: None,
+        drag_gap_dip: None,
         power: PowerCycle::default(),
         dirty: true,
         window_rect: None,
@@ -641,6 +725,7 @@ fn host_thread(
         state.probe = Some(probe);
         // Começa oculto: probe em fallback (5 s). O primeiro snapshot é imediato.
         if let Some(probe) = &state.probe {
+            probe.set_taskbar(state.taskbar.map(|taskbar| taskbar.0 as isize));
             probe.set_active(false);
         }
     }
@@ -724,6 +809,12 @@ unsafe extern "system" fn host_proc(
         }
         return LRESULT(0);
     }
+    if message == WM_DISPLAYCHANGE {
+        if let Some(state) = unsafe { ptr.as_mut() } {
+            state.on_display_change();
+        }
+        return LRESULT(0);
+    }
     if message == WM_CLOSE {
         // Com o menu de contexto aberto (laço modal), adia a destruição para não liberar
         // o `HostState` que `strip_proc` ainda usa ao voltar de `TrackPopupMenuEx`.
@@ -786,7 +877,6 @@ pub(crate) unsafe fn handle_strip_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let _ = wparam;
     match message {
         WM_MOUSEMOVE => {
             if let Some(state) = unsafe { state_ptr.as_mut() } {
@@ -800,10 +890,39 @@ pub(crate) unsafe fn handle_strip_message(
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
             if let Some(state) = unsafe { state_ptr.as_mut() } {
-                state.on_left_button_up(lparam);
+                state.on_left_button_down(hwnd, lparam);
             }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let release = match unsafe { state_ptr.as_mut() } {
+                Some(state) => state.on_left_button_up(),
+                None => DragRelease::Ignore,
+            };
+            if release.releases_capture() {
+                // Fora do empréstimo de `HostState`: `ReleaseCapture` envia
+                // `WM_CAPTURECHANGED` sincronamente para a própria faixa.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if release != DragRelease::Ignore
+                && let Some(state) = unsafe { state_ptr.as_mut() }
+            {
+                state.finish_left_button_up(release, lparam);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Some(state) = unsafe { state_ptr.as_mut() } {
+                state.on_capture_changed();
+            }
+            LRESULT(0)
+        }
+        WM_APP_RELEASE_CAPTURE => {
+            // Sem emprestar `HostState`: `ReleaseCapture` pode enviar
+            // `WM_CAPTURECHANGED` sincronamente e reentrar neste procedimento.
+            let _ = unsafe { ReleaseCapture() };
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -827,7 +946,10 @@ pub(crate) unsafe fn handle_strip_message(
                 if let Some(event) = event
                     && !shutdown_pending
                 {
-                    state.send_event(event);
+                    match event {
+                        TaskbarEvent::ResetPositionRequested => state.reset_position(),
+                        other => state.send_event(other),
+                    }
                 }
                 if shutdown_pending {
                     destroy_host = Some(state.host);
@@ -854,6 +976,7 @@ impl HostState {
     }
 
     fn destroy_strip_and_tip(&mut self) {
+        self.cancel_drag();
         if let Some(tip) = self.tip.take() {
             strip::destroy_window(tip);
         }
@@ -892,6 +1015,7 @@ impl HostState {
                     }
                 }
                 Ok(HostCommand::SetTrayOnly(tray_only)) => self.set_tray_only(tray_only),
+                Ok(HostCommand::SetPlacement(placement)) => self.apply_placement(placement),
                 Ok(HostCommand::Shutdown) => return true,
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => return false,
@@ -935,18 +1059,67 @@ impl HostState {
         self.evaluate(now);
     }
 
+    fn apply_placement(&mut self, placement: TaskbarPlacement) {
+        if placement == self.placement_settings {
+            return;
+        }
+        self.placement_settings = placement;
+        self.cancel_drag();
+        self.validate_taskbar_and_strip();
+        let now = self.now_ms();
+        self.evaluate(now);
+    }
+
+    /// Cancela um gesto de arrasto em andamento e agenda a liberação da captura
+    /// fora de qualquer empréstimo de `HostState`.
+    fn cancel_drag(&mut self) {
+        let had_drag = self.drag.take().is_some();
+        self.drag_gap_dip = None;
+        if !had_drag {
+            return;
+        }
+        if let Some(strip_hwnd) = self.strip
+            && unsafe { is_window_alive(strip_hwnd) }
+        {
+            let _ = unsafe {
+                PostMessageW(
+                    Some(strip_hwnd),
+                    WM_APP_RELEASE_CAPTURE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
+    }
+
+    fn effective_offset_dip(&self) -> i32 {
+        if let Some(gap) = self.drag_gap_dip {
+            return gap.clamp(0, MAX_POSITION_DIP);
+        }
+        self.target_device
+            .as_ref()
+            .and_then(|device| self.placement_settings.positions.get(device))
+            .copied()
+            .unwrap_or(0)
+    }
+
     fn set_tray_only(&mut self, tray_only: bool) {
         if self.tray_only == tray_only {
             return;
         }
         self.tray_only = tray_only;
-        // O modo manual sempre usa a histerese normal: nem o arranque/troca de barra
-        // pode saltar a recuperação de 3 snapshots em 10 s ao soltar o TrayOnly.
-        self.gate.clear_force_next();
-        if !tray_only && let Some(probe) = &self.probe {
-            // Volta a histerese normal: pede um snapshot já e continua em 5 s até recuperar.
-            probe.set_active(false);
-            probe.wake();
+        if tray_only {
+            // Enquanto o modo manual estiver ativo, a histerese automática não deve
+            // saltar a recuperação caso o host volte a avaliar antes de soltar.
+            self.gate.clear_force_next();
+        } else {
+            // Volta manual: aplica o próximo snapshot fresco na hora, no monitor
+            // escolhido; se o vão sumiu, o candidato Hidden mantém a faixa oculta.
+            self.gate.release_tray_only();
+            if let Some(probe) = &self.probe {
+                probe.set_active(false);
+                probe.wake();
+            }
         }
         let now = self.now_ms();
         self.evaluate(now);
@@ -966,6 +1139,7 @@ impl HostState {
             if alive && parent == Some(taskbar) {
                 return true;
             }
+            self.cancel_drag();
             if alive {
                 strip::destroy_window(strip_hwnd);
             }
@@ -1045,6 +1219,7 @@ impl HostState {
     /// de outra barra, ou sem renderizador). `Some((placement, key))` = o snapshot é
     /// válido; o modo `Hidden` pode significar que a geometria não comporta a faixa.
     fn compute_candidate(&mut self) -> Option<(Placement, SnapshotKey)> {
+        self.last_geometry = None;
         let taskbar = self.taskbar?;
         self.refresh_scale(taskbar);
         if self.measured.is_none() {
@@ -1068,16 +1243,17 @@ impl HostState {
         if age_ms > SNAPSHOT_MAX_AGE_MS {
             return None;
         }
+        self.last_geometry = Some(snapshot.clone());
         let bar_height = snapshot.bar.bottom.saturating_sub(snapshot.bar.top);
-        let input = PlacementInput {
-            bar: snapshot.bar,
-            tray_left: snapshot.tray_left,
-            buttons_right: snapshot.buttons_right,
-            occupied: snapshot.occupied,
-            orientation: snapshot.orientation,
-            snapshot_age_ms: age_ms,
-        };
-        let placement = place(&input, full, compact, bar_height, self.scale);
+        let input = placement_input(&snapshot);
+        let placement = place_with_offset(
+            &input,
+            full,
+            compact,
+            bar_height,
+            self.scale,
+            self.effective_offset_dip(),
+        );
         let key = SnapshotKey {
             captured_at: snapshot.captured_at,
             taskbar: snapshot.taskbar,
@@ -1250,9 +1426,29 @@ impl HostState {
         if self.power.suspended {
             return;
         }
-        self.validate_taskbar_and_strip();
+        if self.validate_taskbar_and_strip() {
+            self.send_event(TaskbarEvent::DisplayChanged);
+        }
         let now = self.now_ms();
         self.evaluate(now);
+    }
+
+    fn on_display_change(&mut self) {
+        self.measured = None;
+        self.dirty = true;
+        if let Ok(mut slot) = self.snapshots.lock() {
+            *slot = None;
+        }
+        self.last_geometry = None;
+        self.validate_taskbar_and_strip();
+        if let Some(probe) = &self.probe {
+            probe.wake();
+        }
+        if !self.power.suspended {
+            let now = self.now_ms();
+            self.evaluate(now);
+        }
+        self.send_event(TaskbarEvent::DisplayChanged);
     }
 
     fn on_resume_timer(&mut self) {
@@ -1272,6 +1468,7 @@ impl HostState {
     fn on_power(&mut self, event: u32) -> bool {
         match self.power.on_event(event) {
             PowerAction::Suspend => {
+                self.cancel_drag();
                 self.hide_tip();
                 self.clear_hover();
                 true
@@ -1314,15 +1511,18 @@ impl HostState {
     }
 
     fn on_taskbar_created(&mut self) {
-        let taskbar = strip::find_taskbar();
-        self.adopt_taskbar(taskbar);
+        let target = monitor::resolve_taskbar(&self.placement_settings.monitor);
+        let taskbar = target.as_ref().map(|target| target.hwnd);
+        let device = target.map(|target| target.device);
+        self.adopt_taskbar(taskbar, device);
     }
 
     /// Explorer reiniciou ou a barra mudou de HWND: limpa órfãs, zera geometria e histerese,
     /// recria a faixa (oculta) e emite `PlacementChanged(Hidden)` se preciso.
-    fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>) {
+    fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>, device: Option<String>) {
         self.destroy_strip_and_tip();
         self.taskbar = new_taskbar;
+        self.target_device = device;
         if let Some(bar) = new_taskbar {
             strip::destroy_orphans(bar);
             strip::destroy_orphan_tips();
@@ -1330,6 +1530,7 @@ impl HostState {
         if let Ok(mut slot) = self.snapshots.lock() {
             *slot = None;
         }
+        self.last_geometry = None;
         self.measured = None;
         self.layout = None;
         self.hovered = None;
@@ -1345,6 +1546,7 @@ impl HostState {
             self.send_event(TaskbarEvent::PlacementChanged(output.mode));
         }
         if let Some(probe) = &self.probe {
+            probe.set_taskbar(new_taskbar.map(|taskbar| taskbar.0 as isize));
             probe.set_active(false);
             probe.wake();
         }
@@ -1353,11 +1555,13 @@ impl HostState {
         }
     }
 
-    fn validate_taskbar_and_strip(&mut self) {
-        let live = strip::find_taskbar();
-        if live != self.taskbar {
-            self.adopt_taskbar(live);
-            return;
+    fn validate_taskbar_and_strip(&mut self) -> bool {
+        let target = monitor::resolve_taskbar(&self.placement_settings.monitor);
+        let live = target.as_ref().map(|target| target.hwnd);
+        let device = target.map(|target| target.device);
+        if live != self.taskbar || device != self.target_device {
+            self.adopt_taskbar(live, device);
+            return true;
         }
         if let Some(strip_hwnd) = self.strip {
             let alive = unsafe { is_window_alive(strip_hwnd) };
@@ -1367,6 +1571,7 @@ impl HostState {
                 None
             };
             if !alive || parent != self.taskbar {
+                self.cancel_drag();
                 if alive {
                     strip::destroy_window(strip_hwnd);
                 }
@@ -1385,10 +1590,43 @@ impl HostState {
         } else if self.taskbar.is_some() {
             let _ = self.ensure_strip();
         }
+        false
     }
 
     fn on_mouse_move(&mut self, hwnd: HWND, lparam: LPARAM) {
         if self.power.suspended || self.mode == PlacementMode::Hidden {
+            return;
+        }
+        if self.drag.is_some() {
+            let Some(taskbar) = self.taskbar else {
+                return;
+            };
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                return;
+            }
+            if !unsafe { ScreenToClient(taskbar, &mut cursor) }.as_bool() {
+                return;
+            }
+            let Some(tracker) = self.drag.as_mut() else {
+                return;
+            };
+            if !tracker.update(cursor.x, cursor.y) {
+                return;
+            }
+            let desired_left = tracker.desired_left(cursor.x);
+            let size = Size {
+                width: self.placement.width,
+                height: self.placement.height,
+            };
+            let gap = self.last_geometry.as_ref().and_then(|geometry| {
+                drag_gap_dip(&placement_input(geometry), size, desired_left, self.scale)
+            });
+            if let Some(gap) = gap {
+                self.drag_gap_dip = Some(gap.clamp(0, MAX_POSITION_DIP));
+            }
+            let now = self.now_ms();
+            self.evaluate(now);
             return;
         }
         if !self.tracking_mouse {
@@ -1436,15 +1674,80 @@ impl HostState {
         self.update_tooltip();
     }
 
-    fn on_left_button_up(&mut self, lparam: LPARAM) {
-        self.hide_tip();
+    fn on_left_button_down(&mut self, hwnd: HWND, lparam: LPARAM) {
+        if self.power.suspended || self.mode == PlacementMode::Hidden || !self.has_placement {
+            return;
+        }
         let (x, y) = mouse_position(lparam);
-        let hit = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.hit_test(x, y));
-        if let Some(kind) = hit.and_then(|index| self.model.kind_at(index)) {
-            self.send_event(TaskbarEvent::SegmentClicked(kind));
+        let px = self.placement.x.saturating_add(x);
+        let py = self.placement.y.saturating_add(y);
+        let _ = unsafe { SetCapture(hwnd) };
+        self.drag = Some(DragTracker::new(px, py, self.placement.x, self.scale));
+        self.drag_gap_dip = None;
+        self.clear_hover();
+        self.hide_tip();
+        self.apply_visible();
+    }
+
+    /// Toma o rastreador do estado e decide a soltura sem tocar na captura.
+    fn on_left_button_up(&mut self) -> DragRelease {
+        self.hide_tip();
+        let release = classify_drag_release(self.drag.take(), self.drag_gap_dip);
+        self.drag_gap_dip = None;
+        release
+    }
+
+    /// Aplica a soltura depois que a captura já foi liberada, sem empréstimo ativo.
+    fn finish_left_button_up(&mut self, release: DragRelease, lparam: LPARAM) {
+        match release {
+            DragRelease::Ignore => {}
+            DragRelease::Click => {
+                let (x, y) = mouse_position(lparam);
+                let hit = self
+                    .layout
+                    .as_ref()
+                    .and_then(|layout| layout.hit_test(x, y));
+                if let Some(kind) = hit.and_then(|index| self.model.kind_at(index)) {
+                    self.send_event(TaskbarEvent::SegmentClicked(kind));
+                }
+            }
+            DragRelease::Commit { gap_dip } => {
+                if let Some(device) = self.target_device.clone() {
+                    self.placement_settings
+                        .positions
+                        .insert(device.clone(), gap_dip);
+                    self.send_event(TaskbarEvent::PositionChanged {
+                        monitor: device,
+                        gap_dip,
+                    });
+                }
+                let now = self.now_ms();
+                self.evaluate(now);
+            }
+        }
+    }
+
+    fn on_capture_changed(&mut self) {
+        if self.drag.take().is_some() {
+            self.drag_gap_dip = None;
+            let now = self.now_ms();
+            self.evaluate(now);
+        }
+    }
+
+    fn reset_position(&mut self) {
+        self.cancel_drag();
+        let device = self.target_device.clone();
+        if let Some(device) = &device {
+            self.placement_settings.positions.insert(device.clone(), 0);
+        }
+        let now = self.now_ms();
+        self.evaluate(now);
+        if let Some(device) = device {
+            self.send_event(TaskbarEvent::PositionChanged {
+                monitor: device,
+                gap_dip: 0,
+            });
         }
     }
 
@@ -1598,7 +1901,8 @@ mod tests {
         assert!(out.changed);
         assert_eq!(out.placement, Some(full()));
 
-        // TrayOnly força Hidden; ao soltar, clear_force_next devolve a histerese normal.
+        // TrayOnly força Hidden; com force_next desligado, a recuperação automática
+        // continua exigindo 3 snapshots distintos em pelo menos 10 s.
         let out = gate.evaluate(1_000, true, Some((full(), k(1_000))));
         assert_eq!(out.mode, PlacementMode::Hidden);
         assert!(out.changed);
@@ -1647,6 +1951,71 @@ mod tests {
             legacy.update(12_000, PlacementMode::Full),
             PlacementMode::Full
         );
+    }
+
+    /// Sair do modo manual "Ícones da bandeja" deve aplicar o próximo snapshot fresco
+    /// na hora, sem esperar a histerese de 3 snapshots/10 s da recuperação automática.
+    #[test]
+    fn releasing_tray_only_applies_first_fresh_snapshot_immediately() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        assert_eq!(
+            gate.evaluate(0, false, Some((full(), k(0)))).mode,
+            PlacementMode::Full
+        );
+        let hidden = gate.evaluate(1_000, true, Some((full(), k(1_000))));
+        assert_eq!(hidden.mode, PlacementMode::Hidden);
+        assert!(hidden.changed);
+
+        gate.release_tray_only();
+        let out = gate.evaluate(1_500, false, Some((full(), k(1_500))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(
+            out.changed,
+            "volta manual precisa emitir PlacementChanged(Full)"
+        );
+        assert_eq!(out.placement, Some(full()));
+    }
+
+    #[test]
+    fn releasing_tray_only_with_no_room_stays_hidden_and_keeps_automatic_hysteresis() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+
+        gate.release_tray_only();
+        let out = gate.evaluate(1_500, false, Some((hidden(), k(1_500))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+
+        // O snapshot sem vão consumiu o forçamento; a volta automática continua lenta.
+        let out = gate.evaluate(2_500, false, Some((full(), k(2_500))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        assert_eq!(out.placement, None);
+    }
+
+    #[test]
+    fn releasing_tray_only_waits_for_a_new_snapshot_key() {
+        let t0 = Instant::now();
+        let k = |ms: u64| key_at(t0, ms);
+        let mut gate = PlacementGate::new();
+        gate.evaluate(0, false, Some((full(), k(0))));
+        gate.evaluate(1_000, true, Some((full(), k(1_000))));
+
+        gate.release_tray_only();
+        // Snapshot repetido do último contabilizado não pode consumir o forçamento.
+        let out = gate.evaluate(1_200, false, Some((full(), k(0))));
+        assert_eq!(out.mode, PlacementMode::Hidden);
+        assert!(!out.changed);
+        let out = gate.evaluate(1_600, false, Some((full(), k(1_600))));
+        assert_eq!(out.mode, PlacementMode::Full);
+        assert!(out.changed);
+        assert_eq!(out.placement, Some(full()));
     }
 
     /// Sem snapshot fresco, a faixa visível só cai para Hidden após 3 s contínuos; o
@@ -1890,5 +2259,31 @@ mod tests {
         assert!(modal.leave());
         assert!(!modal.is_pending());
         assert!(!modal.leave());
+    }
+
+    /// Sem rastreador não há clique; abaixo do limiar é clique; acima vira commit com
+    /// gap limitado a `0..=MAX_POSITION_DIP`. Só Click/Commit liberam a captura.
+    #[test]
+    fn drag_release_classifies_click_commit_ignore_and_clamps_gap() {
+        assert_eq!(classify_drag_release(None, Some(240)), DragRelease::Ignore);
+        assert!(!DragRelease::Ignore.releases_capture());
+
+        let pending = DragTracker::new(100, 10, 50, 1.0);
+        let click = classify_drag_release(Some(pending), Some(240));
+        assert_eq!(click, DragRelease::Click);
+        assert!(click.releases_capture());
+
+        let mut dragged = DragTracker::new(100, 10, 50, 1.0);
+        assert!(dragged.update(120, 10));
+        for (gap, expected) in [
+            (Some(240), 240),
+            (Some(-5), 0),
+            (Some(MAX_POSITION_DIP + 1), MAX_POSITION_DIP),
+            (None, 0),
+        ] {
+            let release = classify_drag_release(Some(dragged), gap);
+            assert_eq!(release, DragRelease::Commit { gap_dip: expected });
+            assert!(release.releases_capture());
+        }
     }
 }

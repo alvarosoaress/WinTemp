@@ -10,7 +10,7 @@ use monitor_core::config_store::{ConfigStore, StoreError};
 
 enum PersistCommand {
     Save {
-        config: Config,
+        config: Box<Config>,
         reply: Sender<Result<(), StoreError>>,
     },
     Shutdown,
@@ -25,7 +25,10 @@ pub struct PersistenceWorker {
 impl PersistenceWorker {
     /// Enfileira uma gravação; o resultado chega por `reply`.
     pub fn save(&self, config: Config, reply: Sender<Result<(), StoreError>>) {
-        match self.commands.send(PersistCommand::Save { config, reply }) {
+        match self.commands.send(PersistCommand::Save {
+            config: Box::new(config),
+            reply,
+        }) {
             Ok(()) => {}
             Err(SendError(PersistCommand::Save { reply, .. })) => {
                 // A thread já encerrou: quem chamou ainda precisa receber uma resposta.

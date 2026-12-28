@@ -10,11 +10,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    Config, CpuIconChoice, FallbackIconMode, GpuIconChoice, Place, RefreshKind, Theme, TrayMode,
-    WeatherIconChoice,
+    Config, CpuIconChoice, FallbackIconMode, GpuIconChoice, MonitorChoice, Place, RefreshKind,
+    Theme, TrayMode, WeatherIconChoice,
 };
 use crate::domain::{
-    IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState, WeatherIcon,
+    IndicatorKind, IndicatorState, IndicatorView, MonitorInfo, PlacementMode, ReadingState,
+    WeatherIcon,
 };
 use crate::weather::Freshness;
 
@@ -143,6 +144,7 @@ pub enum UiCommand {
     SetCpuIcon { icon: CpuIconChoice },
     SetWeatherIcon { mode: WeatherIconChoice },
     SetTrayMode { mode: TrayMode },
+    SetMonitor { monitor: MonitorChoice },
     SetFallbackIconMode { mode: FallbackIconMode },
     SetStartup { enabled: bool },
     UseIpLocation,
@@ -277,6 +279,8 @@ pub struct AppSnapshot {
     pub config_load_status: ConfigLoadStatus,
     pub config: Config,
     pub indicators: Vec<IndicatorView>,
+    #[serde(default)]
+    pub monitors: Vec<MonitorInfo>,
     pub readings: ReadingsView,
     pub weather: WeatherView,
     pub helper: HelperStatus,
@@ -447,6 +451,7 @@ pub(crate) fn sample_snapshot_for_tests() -> AppSnapshot {
             detail: "GPU 45 °C".to_string(),
             state: IndicatorState::Ok,
         }],
+        monitors: Vec::new(),
         readings: ReadingsView {
             gpu: ReadingState::Ok {
                 value_c: 45.0,
@@ -640,6 +645,11 @@ mod tests {
 
         let place = sample_place_for_tests();
         let commands = vec![
+            UiCommand::SetMonitor {
+                monitor: crate::config::MonitorChoice::Specific {
+                    device: "\\\\.\\DISPLAY2".to_string(),
+                },
+            },
             UiCommand::SetIndicatorVisible {
                 kind: IndicatorKind::Gpu,
                 visible: false,
@@ -728,6 +738,36 @@ mod tests {
         assert!(snapshot.startup_effective);
         let snapshot_json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(snapshot_json["startup_effective"], serde_json::json!(true));
+        assert_eq!(snapshot_json["monitors"], serde_json::json!([]));
+
+        let monitors = vec![
+            crate::domain::MonitorInfo {
+                device: "\\\\.\\DISPLAY1".to_string(),
+                label: "Monitor 1 · 1920×1080 (principal)".to_string(),
+                primary: true,
+                has_taskbar: true,
+            },
+            crate::domain::MonitorInfo {
+                device: "\\\\.\\DISPLAY2".to_string(),
+                label: "Monitor 2 · 2560×1440".to_string(),
+                primary: false,
+                has_taskbar: true,
+            },
+        ];
+        let mut with_monitors = snapshot.clone();
+        with_monitors.monitors = monitors.clone();
+        let encoded = encode_frame(&with_monitors).unwrap();
+        let decoded: AppSnapshot = decode_frame(&encoded).unwrap();
+        assert_eq!(decoded.monitors, monitors);
+
+        let mut legacy_json = serde_json::to_value(&snapshot).unwrap();
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("monitors")
+            .expect("snapshot de teste tem monitors");
+        let legacy: AppSnapshot = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy.monitors.is_empty());
         let server_messages = vec![
             UiServerMessage::Welcome {
                 protocol_version: UI_PROTOCOL_VERSION,

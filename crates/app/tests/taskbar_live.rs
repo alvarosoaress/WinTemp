@@ -230,7 +230,7 @@ fn wait_event(
             return None;
         }
         match receiver.recv_timeout(remaining) {
-            Ok(event) if predicate(event) => return Some(event),
+            Ok(event) if predicate(event.clone()) => return Some(event),
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return None,
         }
@@ -288,19 +288,19 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
         strip_children(taskbar)
     );
 
-    // Soltar o TrayOnly volta pela histerese: 3 snapshots em pelo menos 10 s, com o
-    // probe em fallback de 5 s.
+    // Soltar o TrayOnly volta na hora: o host aplica o próximo snapshot fresco
+    // (dispara o probe) sem esperar a histerese automática de 3 snapshots/10 s.
     let released = Instant::now();
     handle.set_tray_only(false);
-    let back = wait_event(&receiver, Duration::from_secs(20), |event| {
+    let back = wait_event(&receiver, Duration::from_secs(5), |event| {
         matches!(event, TaskbarEvent::PlacementChanged(PlacementMode::Full))
     });
     assert!(back.is_some(), "faixa não voltou depois de soltar TrayOnly");
     let recovery = released.elapsed();
     println!("TrayOnly liberado -> Full em {recovery:?}");
     assert!(
-        recovery >= Duration::from_secs(10),
-        "recuperação não pode ser mais rápida que 10 s: {recovery:?}"
+        recovery < Duration::from_secs(3),
+        "volta manual deveria ser imediata: {recovery:?}"
     );
     assert!(
         wait_until(Duration::from_millis(800), || {

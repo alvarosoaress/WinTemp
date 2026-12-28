@@ -591,6 +591,8 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 | Intel GPU / AMD GPU | **Pendente / não suportado (Intel)** | Só RTX 5070 testada; Intel GPU fica `—` por design; AMD D3DKMT não testado nesta máquina |
 | CPU Intel (módulo `IntelMSR.bin`) | **Pendente** | Fórmulas testadas unitariamente; sem hardware Intel nesta máquina |
 | DPI 150% | **Pendente** | Testes unitários de escala 1,5/2,0 e manifest per-monitor v2; ao vivo só 100% |
+| Dois monitores (barra secundária) e DPI diferente entre monitores | **Pendente** | Seleção de monitor, fallback do monitor ausente, arrasto e distâncias por monitor cobertos por testes unitários, de backend e de UI; falta validar ao vivo com 2+ monitores, barra `Shell_SecondaryTrayWnd` e DPI diferente entre telas |
+| Identidade do monitor (`\\.\DISPLAYn`) após trocar cabos/portas, drivers ou topologia | **Limitação conhecida; validação pendente** | O Windows pode reatribuir `\\.\DISPLAYn`; a escolha salva e as posições por dispositivo podem então apontar para outro painel. Reselecione o monitor em Sistema → Posição dos indicadores → Monitor. A escolha aprovada no design usa o nome do dispositivo |
 | Outras taxas de atualização | **Pendente** | Só 180 Hz medida; orçamento de CPU normalizado para 60 Hz |
 | Tema claro real da barra / troca de tema do Windows | **Pendente** | Só barra escura (`SystemUsesLightTheme=0`) ao vivo; tema claro coberto por teste de pixel e demo `--light` (ressalva da Tarefa 9) |
 | Alto Contraste e mudança de aparência do Windows ao vivo | **Pendente** | `Palette::high_contrast`/`resolve` testados; tema do painel trocado pela UI em fake, não com o Windows em Alto Contraste |

@@ -14,10 +14,13 @@ pode apontar para outra pasta).
 
 | Arquivo | Conteúdo | Observações |
 |---|---|---|
-| `config.json` (+ `.bak` e `.tmp` temporários) | Indicadores visíveis e ordem, intervalos (2/5/10 s; 15/30/60 min), tema, posição (barra ou bandeja), estilo do fallback, `with_windows` e o ajuste de localização (`unset`, `ip` ou `manual`) | No modo manual guarda nome, estado, país, latitude, longitude, fuso e origem do lugar. Escrita atômica e versionada. |
+| `config.json` (+ `.bak` e `.tmp` temporários) | Indicadores visíveis e ordem, intervalos (2/5/10 s; 15/30/60 min), tema, posição (barra ou bandeja), monitor escolhido (`primary` ou `specific` com o nome do dispositivo, ex. `\\.\DISPLAY2`), distâncias por monitor em DIP, estilo do fallback, `with_windows` e o ajuste de localização (`unset`, `ip` ou `manual`) | No modo manual guarda nome, estado, país, latitude, longitude, fuso e origem do lugar. Escrita atômica e versionada. |
 | `config.corrompido-<timestamp>.json` | Cópia do `config.json` que não pôde ser lido | Criada só quando há corrupção; o original nunca é apagado sem cópia. |
 | `weather-cache.json` (+ `weather-cache.json.tmp` transitório) | Último lugar resolvido, clima atual (temperatura, código do tempo, dia/noite, horário de observação, fuso, provedor) e os horários `located_at_unix`/`fetched_at_unix` | Cache local; não há histórico de previsões. O `.tmp` existe só durante a escrita atômica e é renomeado por cima do cache. |
 | `logs\setup.log` | Apenas o que a CLI `--cpu-setup`/`--cpu-remove` registra: horário Unix, modo, etapa, categoria de erro e código de saída | Escrito também quando a CLI roda sem elevação e falha (ex.: `error=not_admin`, código 6). Sem IP, coordenadas, caminhos pessoais ou mensagens do sistema. O app normal não grava arquivo de log. |
+
+A escolha de monitor e as distâncias da faixa por monitor ficam só no `config.json` local
+e não saem do computador.
 
 O processo `monitor-de-barra.exe` também emite mensagens curtas de diagnóstico via
 `OutputDebugStringW` (depurador do Windows). Elas não são gravadas em arquivo pelo app e
