@@ -361,6 +361,8 @@ mod tests {
             TaskbarEvent::QuitRequested,
             TaskbarEvent::HoverChanged(Some(IndicatorKind::Cpu)),
             TaskbarEvent::HoverChanged(None),
+            TaskbarEvent::DisplayChanged,
+            TaskbarEvent::Resumed,
         ];
         assert_eq!(
             events[0],
@@ -372,5 +374,8 @@ mod tests {
         );
         assert_ne!(events[1], TaskbarEvent::SegmentClicked(IndicatorKind::Cpu));
         assert_eq!(events[6], TaskbarEvent::HoverChanged(None));
+        assert_eq!(events[7], TaskbarEvent::DisplayChanged);
+        assert_ne!(events[7], TaskbarEvent::Resumed);
+        assert_eq!(events[8], TaskbarEvent::Resumed);
     }
 }

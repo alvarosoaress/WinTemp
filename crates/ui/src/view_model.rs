@@ -54,6 +54,7 @@ pub enum ControlKey {
     CpuIcon,
     WeatherIcon,
     TrayMode,
+    Monitor,
     FallbackIconMode,
     Startup,
     IpLocation,
@@ -571,6 +572,7 @@ pub fn control_key(command: &UiCommand) -> ControlKey {
         UiCommand::SetCpuIcon { .. } => ControlKey::CpuIcon,
         UiCommand::SetWeatherIcon { .. } => ControlKey::WeatherIcon,
         UiCommand::SetTrayMode { .. } => ControlKey::TrayMode,
+        UiCommand::SetMonitor { .. } => ControlKey::Monitor,
         UiCommand::SetFallbackIconMode { .. } => ControlKey::FallbackIconMode,
         UiCommand::SetStartup { .. } => ControlKey::Startup,
         UiCommand::UseIpLocation => ControlKey::IpLocation,
@@ -891,6 +893,7 @@ mod tests {
                 url: "https://open-meteo.com/".to_string(),
             }],
             startup_effective: false,
+            monitors: Vec::new(),
         }
     }
 
@@ -1436,6 +1439,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["28°", "45°"]
         );
+    }
+
+    #[test]
+    fn control_key_maps_set_monitor() {
+        let command = UiCommand::SetMonitor {
+            monitor: monitor_core::config::MonitorChoice::Specific {
+                device: "\\\\.\\DISPLAY2".to_string(),
+            },
+        };
+        assert_eq!(control_key(&command), ControlKey::Monitor);
+
+        let mut vm = ViewModel::new(None, 0);
+        vm.note_command_sent(1, command, 0);
+        assert!(vm.is_pending(&ControlKey::Monitor));
+        vm.note_command_result(1, Ok(UiValue::None), 10);
+        assert!(!vm.is_pending(&ControlKey::Monitor));
     }
 
     #[test]

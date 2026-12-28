@@ -43,6 +43,8 @@ pub enum TaskbarEvent {
     HoverChanged(Option<IndicatorKind>),
     /// O sistema retomou de suspensão; o coordenador agenda a atualização coordenada.
     Resumed,
+    /// O conjunto de monitores/área de trabalho mudou; o coordenador republica o snapshot.
+    DisplayChanged,
 }
 
 #[cfg(test)]
