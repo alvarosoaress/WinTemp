@@ -30,8 +30,8 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
   Monitor** (“Principal” ou qualquer monitor detectado). Segure o botão esquerdo na faixa e
   arraste para a esquerda ou direita; solte para salvar a distância em DIP, por monitor.
   Clique direito → “Redefinir posição” encosta a faixa de volta na bandeja. Se o monitor
-  escolhido sumir, a faixa vai para o monitor principal e volta quando ele reaparecer; a
-  escolha salva é mantida.
+  escolhido sumir ou não tiver barra de tarefas, a faixa vai para o monitor principal e
+  volta quando ele reaparecer; a escolha salva é mantida.
 - **Fallback para a bandeja:** sem vão por 3 s, a faixa some e entram ícones numéricos
   (um por indicador visível) ou um ícone único com o valor mais quente. A faixa só volta
   depois de 3 snapshots válidos do mesmo modo cobrindo pelo menos 10 s. O modo “Ícones da
@@ -113,8 +113,9 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
   longo da barra (soltar salva a distância por monitor); clique direito abre o menu nativo,
   com “Redefinir posição”; passar o mouse mostra a dica com a leitura completa.
 - Em **Sistema → Posição dos indicadores → Monitor**, escolha “Principal” ou um monitor
-  detectado. Se o monitor escolhido não estiver conectado, o painel avisa e a faixa usa o
-  monitor principal, mantendo a escolha salva para quando ele voltar.
+  detectado. Se o monitor escolhido não estiver conectado ou não tiver barra de tarefas, o
+  painel avisa e a faixa usa o monitor principal, mantendo a escolha salva para quando ele
+  voltar.
 
 ## Auxiliar de CPU e PawnIO (opcional)
 
@@ -166,6 +167,12 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   barras de tarefas horizontais (inferior ou superior) do monitor escolhido no painel; em
   barras verticais ou orientação não suportada, o app cai para os ícones da bandeja. Não
   há build ARM64.
+- **Identidade do monitor por `\\.\DISPLAYn`.** O Windows pode reatribuir esse nome ao
+  trocar cabos ou portas, drivers ou a topologia de telas; o monitor escolhido e as
+  posições salvas por dispositivo podem então apontar para outro painel. Nesse caso,
+  selecione o monitor de novo em **Sistema → Posição dos indicadores → Monitor**. O
+  design aprovado usa o nome do dispositivo de exibição, sem identificador estável de
+  hardware.
 - **Validação manual pendente:** instalação/remoção real do auxiliar com UAC, reinício do
   Explorer, suspensão/retomada ao vivo, DPI 150%, dois monitores com DPI diferente e barra
   secundária ao vivo, taxa de atualização diferente de 180 Hz, tema claro real da barra,
