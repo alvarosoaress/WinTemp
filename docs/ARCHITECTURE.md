@@ -67,9 +67,12 @@ Threads e responsabilidades:
   exata) e `OpenLogs`.
 - **Workers e pontes:** `monitor-sensors` (poll de GPU/CPU, deduplicação, backoff 5/15/60 s
   até 60 s, acorda em `refresh()`), `monitor-weather` (clima, cadeia de IP com
-  consentimento, busca de cidades, cache, backoff com jitter e `Retry-After`; thread de
-  rede própria para não travar o shutdown), `monitor-persistence` (única thread que grava
-  `config.json`), além de pontes `monitor-*-bridge`, `monitor-places-waiter`,
+  consentimento, busca de cidades, cache, backoff com jitter e `Retry-After` limitado a
+  30 min; troca de localização descarta fetch em voo por geração de configuração e publica
+  `Loading`/`Localização não definida` antes de qualquer HTTP; thread de rede própria para
+  não travar o shutdown), `monitor-persistence` (única thread que grava `config.json`;
+  no encerramento o coordenador entrega à fila os candidatos pendentes ainda não enviados),
+  além de pontes `monitor-*-bridge`, `monitor-places-waiter`,
   `monitor-save-waiter`, `monitor-resume-delay` e `monitor-cpu-setup`.
 - **Barra (`monitor-taskbar-host`):** janela oculta `MonitorDeBarra.Host`, timer de 1 s,
   janela filha em camadas `MonitorDeBarra.Strip` criada diretamente com pai
@@ -78,11 +81,16 @@ Threads e responsabilidades:
   `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (WARP) — o mesmo vale para os ícones da bandeja — para
   não carregar o driver D3D11 da GPU no processo principal; usa DIB 32 bpp BGRA
   pré-multiplicado + `UpdateLayeredWindow` e redesenha só quando o modelo, o tema, a
-  colocação ou o hover mudam. Confere a cada segundo `Shell_TrayWnd`, `IsWindow(strip)` e
-  `GetParent`; recria a faixa e limpa órfãs em `TaskbarCreated`/troca de barra. Lê o tema claro/escuro da barra
-  em `HKCU\...\Themes\Personalize\SystemUsesLightTheme`. Em `WM_POWERBROADCAST` de retomada
-  emite `TaskbarEvent::Resumed` e acorda o probe. Nunca chama UIA, rede, driver, disco ou
-  `SendMessage` para janelas do Explorer.
+  colocação ou o hover mudam. Cada retângulo de segmento recebe alfa pré-multiplicado 1
+  (`BGRA = 0,0,0,1`) nos pixels vazios para a janela em camadas receber hover/clique em
+  toda a área do segmento; padding externo e vãos continuam com alfa 0. Confere a cada
+  segundo `Shell_TrayWnd`, `IsWindow(strip)` e `GetParent`; recria a faixa e limpa órfãs
+  em `TaskbarCreated`/troca de barra. Lê o tema claro/escuro da barra em
+  `HKCU\...\Themes\Personalize\SystemUsesLightTheme`. Em `WM_POWERBROADCAST`, a primeira
+  retomada após cada suspensão (`PBT_APMRESUMEAUTOMATIC` ou `PBT_APMRESUMESUSPEND`) emite
+  `TaskbarEvent::Resumed` e arma o timer de 2 s uma única vez por ciclo; o segundo evento da
+  mesma retomada é ignorado. Nunca chama UIA, rede, driver, disco ou `SendMessage` para
+  janelas do Explorer.
 - **Probe UIA (`monitor-taskbar-probe`):** thread própria com `CoInitializeEx(COINIT_MULTITHREADED)`
   e `IUIAutomation`; localiza `Shell_TrayWnd` com `TrayNotifyWnd`, mede a barra, a borda da
   bandeja (`tray_left`), a borda direita dos botões (`buttons_right`) e os blocos ocupados
@@ -139,7 +147,10 @@ Threads e responsabilidades:
   da janela) para tratar minimização forçada como fechamento. Tema claro/escuro/sistema e
   Alto Contraste vêm de tokens próprios + leitura Win32; foco visível de 2 DIP; widgets
   próprios com papéis AccessKit. `ViewModel` puro concentra aba ativa, busca com debounce,
-  pendências, toasts, confirmações e contagem regressiva do clima.
+  pendências, toasts e confirmações; o descanso de 5 min do clima aparece como texto
+  secundário (“Clima em descanso · m:ss”) sem desabilitar “Atualizar agora” (o botão só
+  desabilita enquanto há um `RefreshNow` pendente). Dicas da faixa e da bandeja incluem
+  “Atualizado às HH:mm” e marcadores “Desatualizado”/“Muito desatualizado” para clima velho.
 - A UI não lê disco nem registro, não acessa rede e não abre URLs: links passam por
   `OpenExternal`, e o coordenador só aceita a allowlist exata (`open-meteo.com`,
   `creativecommons.org/licenses/by/4.0/`, `geonames.org`, `ipdata.co`, `pawnio.eu`,
@@ -178,8 +189,9 @@ Threads e responsabilidades:
   de 240 s; `ERROR_CANCELLED` vira `Cancelled`). O processo elevado confere token de
   administrador, instala o PawnIO via `winget` se o dispositivo faltar, copia o auxiliar e
   os módulos para `%ProgramFiles%\Monitor de Barra\cpu-helper`, cria/atualiza e inicia o
-  serviço e espera até 15 s por uma leitura publicada. A remoção para o serviço, apaga a
-  pasta do auxiliar e **não** remove o PawnIO. Códigos de saída: 0, 2, 3, 4, 5, 6, 10, 11
+  serviço e espera até 15 s por uma leitura publicada. A remoção para o serviço e só então
+  apaga a pasta do auxiliar (se a remoção do serviço falhar, a pasta é preservada e o
+  código é 11); **não** remove o PawnIO. Códigos de saída: 0, 2, 3, 4, 5, 6, 10, 11
   (detalhados em `docs/UNINSTALL.md`). O log técnico é `logs\setup.log`, sem dados
   sensíveis.
 
@@ -197,7 +209,9 @@ Threads e responsabilidades:
 - A thread da barra não faz I/O de rede, disco, driver ou UIA; o snapshot de geometria é
   produzido em worker isolado com idade máxima de 4 s. Se o layout do Explorer mudar ou o
   UIA falhar, a faixa cai para `Hidden` e os ícones da bandeja assumem.
-- O clima só usa os endpoints previstos; IP só após consentimento; nenhum log persistente
-  com IP ou coordenadas (apenas `OutputDebugStringW` para diagnóstico local).
+- O clima só usa os endpoints previstos; IP só após consentimento; o cliente WinHTTP usa
+  `WINHTTP_OPTION_REDIRECT_POLICY_NEVER` (resposta 3xx não é seguida, então coordenadas
+  nunca são reenviadas a outro host); nenhum log persistente com IP ou coordenadas (apenas
+  `OutputDebugStringW` para diagnóstico local).
 - `MONITOR_DE_BARRA_FAKE=1` e `MONITOR_DE_BARRA_CONFIG_DIR` isolam testes e demonstrações:
   provedores falsos, registro em memória e pasta de configuração alternativa.

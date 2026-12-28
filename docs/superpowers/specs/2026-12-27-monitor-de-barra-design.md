@@ -1,6 +1,6 @@
 # Monitor de Barra — documento de design
 
-**Status:** design revisado; arquitetura de interface A aprovada em 27/12/2026. Implementação ainda não iniciada.
+**Status:** design revisado; arquitetura de interface A aprovada em 27/12/2026. Implementado e validado na v0.1.0 (28/12/2026); evidências em `docs/TESTING.md` e `docs/PERF.md`.
 **Data:** 27/12/2026
 **Nome de trabalho:** Monitor de Barra (`monitor-de-barra`)
 **Alvo:** Windows 10 e Windows 11, x64, em Rust.
@@ -326,7 +326,7 @@ fn place(
 4. Clima: chama a Open-Meteo com latitude, longitude, `current=temperature_2m,weather_code,is_day`, `timezone=auto` e `timeformat=unixtime`. O `unixtime` evita erro de horário de verão; o fuso IANA vem na resposta. Sem chave.
 5. Sucesso valida faixas e código, normaliza o snapshot, grava o cache de forma atômica e atualiza a UI. Intervalo padrão: 30 min; opções: 15, 30 e 60 min. O `current` da Open-Meteo muda a cada 15 min, então 30 min é suficiente e gera cerca de 48 chamadas por dia, longe do limite de 10 mil.
 6. Falha agenda nova tentativa com jitter: 1, 2, 5, 15, 30 e 60 min, até 30 min. Uma nova tentativa imediata do clima só acontece em “Atualizar agora”, no máximo uma vez a cada 5 min. O limite não se aplica às leituras locais de GPU e CPU, que podem ser atualizadas na hora e são coalescidas pela thread de sensores; o botão “Atualizar agora” do painel e o item da bandeja sempre atualizam os sensores e tentam o clima respeitando o descanso. Depois de três falhas seguidas, o circuito fica aberto por 30 min e o app usa o cache.
-7. Cache: TTL de 30 min para tentar atualizar; acima de 2 h o estado vira `Stale`; acima de 24 h vira muito antigo. A faixa continua mostrando o último valor, e a dica e a aba Clima mostram “Atualizado às HH:mm” ou “Desatualizado há X h”.
+7. Cache: TTL de 30 min para tentar atualizar; acima de 2 h o estado vira `Stale`; acima de 24 h vira muito antigo. A faixa continua mostrando o último valor, e a dica (faixa e bandeja) e a aba Clima mostram “Atualizado às HH:mm”; para dados velhos, a dica traz também “Desatualizado” ou “Muito desatualizado” (a aba Clima mostra a idade relativa).
 8. Sem cache e sem rede, mostra `—` e ícone desconhecido. Sem localização, o clima pede configuração na aba Clima.
 9. Busca manual: após 500 ms sem digitar e com pelo menos 3 caracteres, consulta a geocodificação da Open-Meteo com `count=5&language=pt&format=json`; mostra cidade, estado e país; a escolha é salva com coordenadas e nome. Sem resultado, mostra “Nenhuma cidade encontrada” e permite editar a busca; nenhum outro provedor é consultado.
 10. Atribuição perto do clima: “Dados meteorológicos: Open-Meteo.com (CC BY 4.0)” com link; se `ipdata.free` for usado, “IP geolocation by ipdata.co”; na busca, “Open-Meteo Geocoding / GeoNames”.
@@ -653,7 +653,7 @@ Dependências previstas, travadas no `Cargo.lock`: `windows = 0.101` para Win32,
 - `AppState`: aplicar configuração, gerar snapshot, diff de indicadores, fila de persistência (não aplicar antes de `SaveResult(Ok)`), erro mantendo o config anterior e supressão de repintura quando o texto não muda; “Atualizar agora” sempre atualiza sensores e só respeita os 5 min no clima; `StartupApproved` desabilitado aparece como inicialização desligada.
 - Protocolo do painel: comandos válidos e inválidos, intervalos fora da faixa, cidade vazia, localização não escolhida, URL fora da allowlist, limite de 5 min do “Atualizar agora” com relógio injetado e fila de até 16 mudanças de configuração.
 - `ui_ipc`/`ui_transport`: ida e volta de cada mensagem, quadro truncado ou acima de 1 MiB, JSON inválido, versão diferente, PID diferente, segundo cliente recusado, desconexão e reconexão.
-- `view_model` do painel: aba inicial (Clima na primeira execução; argumento `--tab` vence), atalhos de aba, debounce e mínimo de 3 caracteres da busca, resultado de busca associado ao pedido certo, “Salvo” só quando o timestamp/sequência muda, erro inline, estados do auxiliar e contagem regressiva de “Atualizar agora”.
+- `view_model` do painel: aba inicial (Clima na primeira execução; argumento `--tab` vence), atalhos de aba, debounce e mínimo de 3 caracteres da busca, resultado de busca associado ao pedido certo, “Salvo” só quando o timestamp/sequência muda, erro inline, estados do auxiliar e descanso do clima exibido como texto secundário em “Atualizar agora” (o botão permanece habilitado; só desabilita com pedido pendente).
 - Tema: contraste do destaque ajustado para 4,5:1, paletas claro/escuro e escolha de cores do alto contraste.
 
 ### Integração

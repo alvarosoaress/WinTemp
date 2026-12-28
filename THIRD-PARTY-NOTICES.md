@@ -77,11 +77,15 @@ pacote em `pawnio\`:
 ## 4. Crates Rust de terceiros
 
 Somente crates com licenças permissivas entram no grafo de build/release para Windows
-(`x86_64-pc-windows-msvc`, dependências normais e de build): 295 crates resolvidos no
-`Cargo.lock` desta versão, sob MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, BSL-1.0,
-Unicode-3.0, CC0-1.0, Unlicense ou combinações dual/triple dessas licenças. As versões
-exatas estão em `Cargo.lock`; os textos de licença acompanham cada crate na origem
-(crates.io) e são referenciados pelos metadados `license` do pacote.
+(`x86_64-pc-windows-msvc`, dependências normais e de build realmente resolvidas pelo
+`cargo tree`, incluindo proc-macros e sem dev-dependencies): **291 crates de terceiros**
+(295 com os 4 crates do workspace) nesta versão, sob MIT, Apache-2.0, BSD-2-Clause,
+BSD-3-Clause, ISC, Zlib, BSL-1.0, Unicode-3.0, CC0-1.0, Unlicense, 0BSD e MIT-0, em
+expressões simples ou combinações dual/triple. As versões exatas estão em `Cargo.lock`;
+os metadados `license` de cada pacote estão em `licenses/INDEX.md`, e os textos completos
+e avisos de copyright de cada crate estão em `licenses/crates/<nome>-<versão>/` (gerados
+por `scripts/collect-licenses.ps1` a partir dos pacotes do cargo). Textos canônicos
+completos de cada licença ficam na raiz de `licenses/`.
 
 Dependências diretas:
 
@@ -90,24 +94,27 @@ Dependências diretas:
 | `windows` (+ `windows-core`, `windows-sys`, `windows-result`, `windows-strings`, `windows-link`) | 0.101.0 | MIT OR Apache-2.0 | Bindings Win32 em `monitor-core`, `monitor-de-barra`, `monitor-de-barra-ui` e `monitor-cputemp` |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Serialização de configuração, snapshot e protocolo |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | JSON de configuração, cache, IPC e fixtures |
-| `nvml-wrapper` (+ `nvml-wrapper-sys` 0.10.0, `widestring` 1.2.1) | =0.13.0 | MIT OR Apache-2.0 | Reserva opcional em NVIDIA: carrega `nvml.dll` sob demanda após duas falhas de D3DKMT |
+| `nvml-wrapper` (+ `nvml-wrapper-sys` 0.10.0, `widestring` 1.2.1) | `=0.13.0` (resolvido 0.13.0) | MIT OR Apache-2.0 | Reserva opcional em NVIDIA: carrega `nvml.dll` sob demanda após duas falhas de D3DKMT |
 | `windows-service` | 0.8.1 | MIT OR Apache-2.0 | Serviço `MonitorDeBarraCpu` no auxiliar `monitor-cputemp.exe` |
-| `async-channel` (+ `async-lock` 3.5.0, `concurrent-queue` 2.5.0, `event-listener` 5.4.2, `futures-core` 0.3.34, `pin-project-lite` 0.2.19, `slab` 0.4.12) | 2.5.0 | Apache-2.0 OR MIT | Canal de eventos entre as threads do pipe e o executor do GPUI no painel |
+| `async-channel` (+ `concurrent-queue` 2.5.0, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `futures-core` 0.3.34, `crossbeam-utils` 0.8.23, `pin-project-lite` 0.2.19, `parking` 2.2.1) | 2.5.0 | Apache-2.0 OR MIT | Canal de eventos entre as threads do pipe e o executor do GPUI no painel |
 | `raw-window-handle` | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Obtenção do HWND da janela GPUI para o verificador de minimização forçada |
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | Segmentação de texto no campo de busca |
 | `embed-resource` | 3.0.12 | MIT | Build script que embute ícone, manifesto e versão nos executáveis |
 
 Dependências transitivas relevantes (todas em `Cargo.lock`, licenças permissivas):
 
-- GPUI e painel: `windows` 0.62.2 / 0.61.3 / 0.57.0 (bindings internos do GPUI,
-  `windows-service` e `nvml-wrapper`), `windows-core`/`windows-sys`/`windows-result`/
-  `windows-strings`/`windows-link` das mesmas gerações, `futures-*` (MIT OR Apache-2.0),
-  `accesskit`/`accesskit_windows`/`accesskit_consumer` 0.24.1 (MIT OR Apache-2.0),
-  `slotmap` (Zlib), `smallvec` (MIT OR Apache-2.0), `bytemuck` (Zlib OR Apache-2.0 OR
-  MIT), `image`/`png` (MIT OR Apache-2.0), `resvg`/`usvg` 0.49.0 (Apache-2.0 OR MIT),
-  `tiny-skia` (BSD-3-Clause), `harfrust`/`fontdb`/`skrifa`/`taffy` (MIT),
-  `lyon_path` (MIT OR Apache-2.0), `url`/`idna`/`icu_*` (MIT OR Apache-2.0 /
-  Unicode-3.0), `rayon` (MIT OR Apache-2.0) e os demais crates do GPUI 0.3.0.
+- GPUI e painel: `windows` 0.62.2 (bindings internos do GPUI; o `windows` 0.101.0 é a
+  dependência direta do app), `windows-core`/`windows-sys`/`windows-result`/
+  `windows-strings`/`windows-link` das gerações correspondentes, `futures-*` (MIT OR
+  Apache-2.0), `accesskit` 0.24.1, `accesskit_windows` 0.34.0 e `accesskit_consumer`
+  0.38.0 (MIT OR Apache-2.0), `slotmap` (Zlib), `smallvec` (MIT OR Apache-2.0),
+  `bytemuck` (Zlib OR Apache-2.0 OR MIT), `image` (MIT OR Apache-2.0), `png` (MIT OR
+  Apache-2.0), `resvg`/`usvg` 0.49.0 (Apache-2.0 OR MIT), `tiny-skia` (BSD-3-Clause),
+  `harfrust`/`fontdb`/`taffy` (MIT), `skrifa` (MIT OR Apache-2.0), `lyon_path` (MIT OR
+  Apache-2.0), `url` (MIT OR Apache-2.0), `idna` (MIT OR Apache-2.0), `icu_*`
+  (Unicode-3.0), `rayon` (MIT OR Apache-2.0) e os demais crates do GPUI 0.3.0.
+  `windows` 0.61.3, `windows` 0.57.0 e `async-lock` não entram no grafo resolvido do
+  Windows desta versão.
 - Build: `embed-resource`/`vswhom`/`vswhom-sys` (MIT), `cc`, `cfg-if`, `version_check`,
   `proc-macro2`/`quote`/`syn`, `toml`/`winnow` (MIT OR Apache-2.0), `libloading` (ISC).
 - Nenhum crate do grafo Windows está sob GPL, LGPL ou MPL. Os únicos componentes
@@ -145,5 +152,16 @@ em `crates/ui/assets/icons/` foram desenhados para este projeto e seguem a licen
 
 - `LICENSE` — MIT do código próprio.
 - `THIRD-PARTY-NOTICES.md` — este arquivo.
+- `licenses\INDEX.md` — índice dos 291 crates de terceiros do grafo Windows (nome,
+  versão, expressão SPDX e arquivos de licença incluídos).
+- `licenses\Apache-2.0.txt`, `licenses\MIT.txt`, `licenses\BSD-2-Clause.txt`,
+  `licenses\BSD-3-Clause.txt`, `licenses\ISC.txt`, `licenses\Zlib.txt`,
+  `licenses\BSL-1.0.txt`, `licenses\Unicode-3.0.txt`, `licenses\CC0-1.0.txt`,
+  `licenses\Unlicense.txt`, `licenses\0BSD.txt`, `licenses\MIT-0.txt` — textos canônicos
+  completos das licenças presentes no grafo.
+- `licenses\crates\<nome>-<versão>\` — arquivos originais de licença/aviso/copyright de
+  cada crate (MIT, Apache-2.0, BSD, ISC, Zlib etc.); nos 10 crates cujo pacote publicado
+  não traz arquivo de licença, `NOTICE.txt` registra autores, repositório e SPDX e aponta
+  para o texto canônico aplicável.
 - `pawnio\COPYING` — LGPL-2.1 dos módulos PawnIO.
 - `pawnio\NOTICE.md` — origem, hashes e referências públicas dos módulos.

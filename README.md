@@ -64,6 +64,7 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
    monitor-de-barra-ui.exe    painel de configurações (GPUI 0.3.0, aberto sob demanda)
    monitor-cputemp.exe        auxiliar opcional de temperatura da CPU (serviço PawnIO)
    pawnio\                    módulos AMDFamily17.bin, IntelMSR.bin, COPYING e NOTICE.md
+   licenses\                  textos completos das licenças de terceiros e INDEX.md (291 crates)
    README.md, LICENSE, THIRD-PARTY-NOTICES.md
    docs\UNINSTALL.md, docs\PRIVACY.md, docs\ARCHITECTURE.md, docs\TESTING.md, docs\PERF.md
    docs\screenshots\... (5 capturas)
@@ -90,7 +91,9 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
   `--tab painel|clima|sistema`).
 - O clima é atualizado a cada 30 min por padrão. “Atualizar agora” e F5 atualizam GPU e
   CPU na hora e tentam o clima, respeitando um descanso de 5 min para o clima; durante o
-  descanso, os sensores continuam sendo atualizados.
+  descanso, o botão continua habilitado, mostra o tempo restante como texto secundário
+  (“Clima em descanso · 4:59”) e o clique atualiza os sensores e informa “Sensores
+  atualizados; clima em descanso”.
 - O painel não tem botão de minimizar. Fechar a janela (botão Fechar ou Esc) encerra o
   `monitor-de-barra-ui.exe`; clicar fora não o fecha. Se o shell forçar minimização
   (Win+D, por exemplo), o painel trata como fechar e encerra o processo. A janela não pode
@@ -156,17 +159,17 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   [docs/TESTING.md](docs/TESTING.md).
 - **GPUI fixado em `=0.3.0`.** O painel usa os crates oficiais `gpui` e `gpui_platform`
   0.3.0 (pré-1.0), sem forks. O processo do painel só existe enquanto a janela está aberta.
-- **Consumo (orçamentos finais):** depois de trocar a faixa e a bandeja para Direct2D em
-  modo software (WARP) e usar leitura UIA em cache, o processo principal mediu 8,07–8,25 MB
-  privados (teto 10 MB, alvo 8 MB), 31,4–32,5 MB de working set (teto 35 MB, alvo 32 MB) e
-  0,54–0,77% de um núcleo em repouso (teto 0,8%, alvo 0,6%, mantida a UIA a cada 2 s; cerca
-  de 0,05% do total em 16 threads). O painel mediu 75,4–76,0 MB privados (teto 80 MB, alvo
-  75 MB) e 57,2–59,0 MB de working set (teto 60 MB). Os tetos iniciais (8 MB/25 MB/0,1% no
-  núcleo; 60–70 MB no painel) foram revistos após medições reais — o piso do GPUI 0.3.0
-  oficial + D3D11 é 63,6–69,9 MB e a UIA de 2 s no mesmo processo custa ~0,47% de um
-  núcleo. Números, causas e opções para quem quiser limites mais apertados (painel Win32
-  nativo, probe em processo separado, renderizador GDI ou cadência UIA maior) estão em
-  [docs/PERF.md](docs/PERF.md).
+- **Consumo (orçamentos finais preliminares, sujeitos a confirmação do usuário):** depois
+  de trocar a faixa e a bandeja para Direct2D em modo software (WARP) e usar leitura UIA em
+  cache, o processo principal mediu 8,07–8,46 MB privados (teto 10 MB, alvo 8 MB),
+  31,4–33,0 MB de working set (teto 35 MB, alvo 32 MB) e 0,54–0,77% de um núcleo em repouso
+  (teto 0,8%, alvo 0,6%, mantida a UIA a cada 2 s; cerca de 0,05% do total em 16 threads). O
+  painel mediu 75,4–76,0 MB privados (teto 80 MB, alvo 75 MB) e 57,2–59,0 MB de working set
+  (teto 60 MB). Os tetos iniciais (8 MB/25 MB/0,1% no núcleo; 60–70 MB no painel) foram
+  revistos após medições reais — o piso do GPUI 0.3.0 oficial + D3D11 é 63,6–69,9 MB e a
+  UIA de 2 s no mesmo processo custa ~0,47% de um núcleo. Números, causas e opções para
+  quem quiser limites mais apertados (painel Win32 nativo, probe em processo separado,
+  renderizador GDI ou cadência UIA maior) estão em [docs/PERF.md](docs/PERF.md).
 - **Binários sem assinatura** nesta versão e **clima da Open-Meteo** no plano gratuito é
   destinado a uso não comercial.
 - **Reinstalar sobre uma instalação existente** é só substituir os arquivos com o app
@@ -176,8 +179,9 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
 
 Requisitos de build:
 
-- Rust 1.101.0 (fixado em `rust-toolchain.toml`, com `rustfmt` e `clippy`; o GPUI 0.3.0
-  usa recursos estáveis que não compilam em toolchains anteriores) e toolchain MSVC x64.
+- Rust 1.101.0 (fixado em `rust-toolchain.toml`, com `rustfmt` e `clippy`; `rust-version =
+  "1.101"` no `Cargo.toml`; o GPUI 0.3.0 usa recursos estáveis que não compilam em
+  toolchains anteriores) e toolchain MSVC x64.
 - Windows SDK 10 com `fxc.exe` (compilador de shaders do Direct3D). O build release do
   GPUI exige `fxc.exe`. Se ele não estiver no `PATH`, defina `GPUI_FXC_PATH` com o
   caminho completo, por exemplo:

@@ -4,8 +4,9 @@
 #
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 # Requer o build release (rode scripts/build.ps1 antes). O zip inclui os tres
-# executaveis lado a lado, a pasta pawnio\ e os documentos/licencas. A pasta
-# dist\stage\ e mantida para inspecao.
+# executaveis lado a lado, a pasta pawnio\, a pasta licenses\ (textos de licenca
+# dos crates de terceiros; gere com scripts/collect-licenses.ps1 se preciso) e os
+# documentos/licencas. A pasta dist\stage\ e mantida para inspecao.
 
 $ErrorActionPreference = 'Stop'
 
@@ -53,6 +54,34 @@ $required = @(
     @{ Stage = 'docs\screenshots\climate.png'; Source = Join-Path $root 'docs\screenshots\climate.png'; Kind = 'captura da aba Clima' },
     @{ Stage = 'docs\screenshots\system.png'; Source = Join-Path $root 'docs\screenshots\system.png'; Kind = 'captura da aba Sistema' }
 )
+
+# Licencas de terceiros: entradas obrigatorias + todo o restante de licenses\.
+$requiredLicenseStages = [ordered]@{
+    'licenses\INDEX.md' = 'indice de licencas de terceiros'
+    'licenses\Apache-2.0.txt' = 'texto canonico Apache-2.0'
+    'licenses\MIT.txt' = 'texto canonico MIT'
+    'licenses\BSD-2-Clause.txt' = 'texto canonico BSD-2-Clause'
+    'licenses\BSD-3-Clause.txt' = 'texto canonico BSD-3-Clause'
+    'licenses\ISC.txt' = 'texto canonico ISC'
+    'licenses\Zlib.txt' = 'texto canonico Zlib'
+    'licenses\Unicode-3.0.txt' = 'texto canonico Unicode-3.0'
+    'licenses\crates\gpui-0.3.0\LICENSE-APACHE' = 'licenca Apache-2.0 do GPUI'
+    'licenses\crates\gpui_platform-0.3.0\LICENSE-APACHE' = 'licenca Apache-2.0 do gpui_platform'
+}
+foreach ($stage in $requiredLicenseStages.Keys) {
+    $required += @{ Stage = $stage; Source = (Join-Path $root $stage); Kind = $requiredLicenseStages[$stage] }
+}
+$licensesRoot = Join-Path $root 'licenses'
+if (Test-Path -LiteralPath $licensesRoot -PathType Container) {
+    $already = @($required | ForEach-Object { $_.Stage })
+    foreach ($file in (Get-ChildItem -LiteralPath $licensesRoot -Recurse -File | Sort-Object FullName)) {
+        $relative = $file.FullName.Substring($licensesRoot.Length).TrimStart('\')
+        $stage = 'licenses\' + $relative
+        if ($already -notcontains $stage) {
+            $required += @{ Stage = $stage; Source = $file.FullName; Kind = 'licenca de terceiro' }
+        }
+    }
+}
 
 Write-Host "==> Conferindo arquivos obrigatorios (versao $version)"
 $missing = New-Object System.Collections.Generic.List[string]
@@ -129,8 +158,12 @@ $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
     $entries = @($zip.Entries | Sort-Object -Property FullName)
     foreach ($entry in $entries) {
+        if ($entry.FullName.StartsWith('licenses/')) { continue }
         Write-Host ("  {0,-40} {1,12:N0} bytes" -f $entry.FullName, $entry.Length)
     }
+    $licenseEntries = @($entries | Where-Object { $_.FullName.StartsWith('licenses/') })
+    $licenseBytes = ($licenseEntries | Measure-Object -Property Length -Sum).Sum
+    Write-Host ("  {0,-40} {1,12:N0} bytes ({2} arquivos)" -f 'licenses/...', $licenseBytes, $licenseEntries.Count)
 
     $expected = @($required | ForEach-Object { $_.Stage.Replace('\', '/') } | Sort-Object)
     $actual = @($entries | ForEach-Object { $_.FullName } | Sort-Object)

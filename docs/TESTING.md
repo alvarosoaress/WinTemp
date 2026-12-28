@@ -15,7 +15,7 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 | Rust | 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`), fixado em `rust-toolchain.toml` |
 | Windows SDK | 10.0.26100.0; `fxc.exe` fora do `PATH`, em `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe` |
 | Painel | `gpui` e `gpui_platform` 0.3.0 oficiais (`=0.3.0`) |
-| Build validada | v0.1.0, código de produção em `a3bf62c` + correção de desempenho (D2D software + UIA em cache) + docs |
+| Build validada | v0.1.0, branch `feat/monitor-de-barra-v1` em `b732526` + correção de desempenho (D2D software + UIA em cache) + rodada final de correções pré-merge (ver abaixo) |
 
 ## Validação final (Tarefa 14, 28/12/2026)
 
@@ -23,12 +23,12 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 
 | Comando | Resultado |
 |---|---|
-| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.273.280 B, `monitor-de-barra-ui.exe` 15.203.328 B, `monitor-cputemp.exe` 233.984 B |
+| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.282.496 B, `monitor-de-barra-ui.exe` 15.208.960 B, `monitor-cputemp.exe` 233.984 B |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0, sem avisos) |
-| `cargo test --workspace` | **357 passaram, 4 ignorados, 0 falharam** (mesma contagem após a correção de desempenho): `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 6; `monitor-cputemp` 16; `monitor-de-barra` lib 200; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 18; bin 0; doc-tests 0 |
+| `cargo test --workspace` | **377 passaram, 4 ignorados, 0 falharam** (após a rodada final de correções): `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 7; `monitor-cputemp` 16; `monitor-de-barra` lib 217; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 20; bin 0; doc-tests 0 |
 | `cargo tree -p monitor-de-barra-ui -e normal \| Select-String "gpui\|gpui_platform\|gpui-pre\|gpui-component"` | Somente `gpui v0.3.0`, `gpui-macros v0.3.0`, `gpui_platform v0.3.0`, `gpui_platform_windows v0.3.0`, `gpui_renderer_d3d11 v0.3.0`, `gpui_scheduler v0.3.0`, `gpui_shared_string v0.3.0`, `gpui_sum_tree v0.3.0`, `gpui_util v0.3.0`, `gpui_http_client v0.3.0`, `gpui_refineable`/`gpui_derive_refineable v0.3.0`; nenhum `gpui-pre` ou `gpui-component` |
-| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis e docs, 20 entradas; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais no relatório da correção de desempenho (fora do zip, para o hash não ficar autorreferente) |
+| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis, docs e `licenses/` (539 arquivos de licença de 291 crates de terceiros: 13 textos canônicos + `INDEX.md`, 516 arquivos originais e 10 `NOTICE.txt`), **559 entradas** no total; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `licenses/`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais na seção “Empacotamento final” abaixo |
 | `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1` | **PASS** (20/20 checks; ver abaixo) |
 
 O `cargo tree -p monitor-de-barra-ui --depth 1 -e normal` confirmou apenas dependências
@@ -36,8 +36,8 @@ diretas esperadas: `async-channel 2.5.0`, `gpui 0.3.0`, `gpui_platform 0.3.0`,
 `monitor-core`, `raw-window-handle 0.6.2`, `serde_json 1.0.157`, `unicode-segmentation
 1.14.0`, `windows 0.101.0`. O processo principal não tem `gpui` na árvore.
 
-Conteúdo do zip (listado pelo `package.ps1`; tamanho e hash SHA-256 finais estão no
-relatório da correção de desempenho):
+Conteúdo do zip (listado pelo `package.ps1`; tamanho e hash SHA-256 finais na seção
+“Empacotamento final”):
 
 ```text
 docs/PRIVACY.md                  docs/screenshots/climate.png
@@ -50,6 +50,11 @@ monitor-de-barra.exe             monitor-de-barra-ui.exe
 pawnio/AMDFamily17.bin           pawnio/COPYING
 pawnio/IntelMSR.bin              pawnio/NOTICE.md
 README.md                        THIRD-PARTY-NOTICES.md
+licenses/INDEX.md                licenses/Apache-2.0.txt, MIT.txt, BSD-2-Clause.txt,
+                                 BSD-3-Clause.txt, ISC.txt, Zlib.txt, BSL-1.0.txt,
+                                 Unicode-3.0.txt, CC0-1.0.txt, Unlicense.txt,
+                                 0BSD.txt, MIT-0.txt
+licenses/crates/...              291 pastas (516 arquivos originais + 10 NOTICE.txt)
 ```
 
 ### Smoke final (`scripts/smoke.ps1`)
@@ -126,8 +131,83 @@ apertados em `docs/PERF.md`.
   (7,5–9,4 ms de CPU por chamada; ler as propriedades em cache custa ~0,1–0,3 ms) e a
   thread principal gasta ~15,6 ms em 20 s; ver a análise de opções em `docs/PERF.md`.
 - **Build/package/smoke:** `scripts/build.ps1`, `scripts/package.ps1` e `scripts/smoke.ps1`
-  rodaram de novo em release; smoke 20/20 e zip regerado com os novos executáveis e docs.
-  Tamanho e SHA-256 do zip estão no relatório da correção.
+  rodaram de novo em release; smoke 20/20 e zip regerado com os novos executáveis, docs e
+  `licenses/`. Tamanho e SHA-256 do zip estão na seção “Empacotamento final” abaixo.
+
+### Rodada final de correções pré-merge (28/12/2026)
+
+Correções aplicadas após a revisão final de branch, cada uma com teste dedicado; a
+validação completa (`build.ps1`, `smoke.ps1`, `package.ps1`, testes ao vivo) foi repetida
+no fim desta rodada (números nesta página):
+
+1. **Hit-test da faixa em áreas vazias (crítico):** `render/d2d.rs` preenche cada
+   retângulo de segmento com alfa pré-multiplicado 1 (`BGRA = 0,0,0,1`) após o desenho,
+   mantendo padding externo e vãos em alfa 0 e a pílula de hover intacta. Testes
+   `segment_hit_alpha_fills_only_interactive_rectangles`,
+   `fill_segment_hit_alpha_preserves_existing_content_and_bounds` e
+   `hover_pill_changes_pixels_only_inside_the_hovered_segment`; `taskbar_live` agora move o
+   cursor e clica de verdade (SendInput) em área vazia do segmento GPU (hover, clique
+   esquerdo e clique direito abrindo o menu).
+2. **Retomada duplicada:** `PowerCycle` em `platform/taskbar/host.rs` emite `Resumed` e arma
+   o timer uma vez por ciclo (reset em `PBT_APMSUSPEND`), ignorando o segundo evento
+   (`PBT_APMRESUMEAUTOMATIC` + `PBT_APMRESUMESUSPEND`). Testes
+   `power_resume_emits_once_for_automatic_followed_by_suspend_event` e
+   `power_resume_works_with_a_lone_suspend_event_and_lone_automatic`.
+3. **“Atualizar agora” durante o descanso do clima:** botão permanece habilitado; só
+   desabilita com `RefreshNow` pendente; o descanso aparece como texto secundário
+   (“Clima em descanso · m:ss”); o clique envia `RefreshNow { kind: None }` e mostra
+   “Sensores atualizados; clima em descanso”. Testes
+   `refresh_control_during_weather_cooldown_stays_enabled_and_shows_secondary_text` e
+   `refresh_result_sets_cooldown_and_counts_down`.
+4. **Contraste do foco/rótulo primário no tema escuro:** `ensure_contrast_on` garante
+   ≥ 4,5:1 contra `background` e `surface` ao mesmo tempo (inclui azul padrão `0x0078D4`,
+   roxo, verde e vermelho). Testes
+   `focus_contrast_holds_on_background_and_surface_for_windows_and_common_accents` e
+   `accent_contrast_is_at_least_4_5_for_light_and_dark`.
+5. **Redirecionamentos WinHTTP:** `WINHTTP_OPTION_REDIRECT_POLICY_NEVER`; resposta 3xx não é
+   seguida. Teste local `winhttp_local_does_not_follow_redirects_to_another_host` prova que
+   o segundo host não recebe conexão.
+6. **`Retry-After` limitado:** parser e worker limitam a 1800 s (30 min). Testes
+   `retry_after_seconds_and_http_date_are_parsed` (valores gigantes e data distante) e
+   `retry_after_huge_is_clamped_and_backoff_cap_still_applies`.
+7. **Clima velho após troca/limpeza de localização ou fetch em voo:** coordenador limpa a
+   visão de clima ao aplicar nova localização e descarta eventos de outra localização;
+   worker usa geração de configuração, publica `Loading`/`Localização não definida` antes
+   do HTTP e descarta resultado antigo ao drenar `Configure` enfileirado. Testes
+   `location_change_without_matching_cache_emits_loading_before_blocked_fetch`,
+   `clear_location_during_blocked_fetch_discards_result_and_emits_needs_location`,
+   `stale_inflight_fetch_result_is_discarded_after_location_change`,
+   `location_change_clears_previous_weather_before_new_data_arrives` e
+   `clear_location_save_resets_weather_to_needs_location_immediately`.
+8. **Dicas de clima velho:** descrição inclui “Atualizado às HH:mm” e marcador
+   “Desatualizado”/“Muito desatualizado”; `summary_tooltip` mantém estado/detalhe de
+   indicadores fora de `Ok`. Testes `weather_description_and_indicator_detail_carry_freshness_and_update_time`,
+   `weather_indicator_appends_stale_marker_when_description_lacks_it`,
+   `stale_and_very_old_weather_tooltips_do_not_look_current` e
+   `weather_ready_marks_old_cache_as_stale_and_keeps_value`.
+9. **Plano:** critério de fechamento atualizado para o orçamento final (≤ 10 MB privados,
+   alvo 8 MB) e verificação final marcada com evidências.
+10. **Hash do zip:** ponteiros para relatório não versionado removidos; tamanho/SHA-256
+    finais na seção “Empacotamento final”.
+11. **Licenças de terceiros no pacote:** `scripts/collect-licenses.ps1` gera `licenses/`
+    (291 crates do grafo Windows, 516 arquivos originais, 10 `NOTICE.txt`, 13 textos
+    canônicos + `INDEX.md`); `package.ps1` valida e inclui a pasta; `THIRD-PARTY-NOTICES.md`
+    corrigido (accesskit 0.24.1/0.34.0/0.38.0, `windows` 0.61.3/0.57.0 e `async-lock`
+    ausentes do grafo, 0BSD/MIT-0 incluídos, `nvml-wrapper =0.13.0` resolvido 0.13.0).
+12. **Menores:** buffer de token alinhado (`ui_transport.rs`, sem UB); retry de ícone da
+    bandeja com ADD→MODIFY quando `installed=false` (`notify_order_retries_add_first_after_a_failed_install`);
+    saves pendentes drenados no shutdown (`shutdown_flushes_queued_unsubmitted_saves_in_order_without_duplicates`);
+    pasta do auxiliar preservada se remover serviço falhar
+    (`failed_service_removal_preserves_helper_folder_and_reports_partial_removal`);
+    caminho `\\?\` removido antes do `ShellExecuteW("explore")`
+    (`explorer_path_strips_verbatim_prefix_for_drive_and_unc_paths`); `rust-version` do
+    workspace alinhado a 1.101; PRIVACY/ARCHITECTURE/README/design atualizados.
+
+`scripts/build.ps1` → PASS (377 testes passaram, 4 ignorados; release:
+`monitor-de-barra.exe` 2.282.496 B, `monitor-de-barra-ui.exe` 15.208.960 B,
+`monitor-cputemp.exe` 233.984 B). `scripts/smoke.ps1` → PASS 20/20 (núcleo 8,438 MB no
+boot, delta de fechamento +0,011 MB; UI some em 62,8 ms; job object em 0,3 ms).
+`scripts/package.ps1` → PASS (559 entradas). Testes ao vivo repetidos (abaixo).
 
 ### Verificações adicionais no build release final
 
@@ -164,23 +244,25 @@ Comandos e resultados exatos (todos sem UAC, sem escrita no sistema):
 ```text
 cargo test -p monitor-core --lib gpu_live_probe -- --ignored --nocapture
   gpu_live_probe adapters: Ok(["NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 5070", "Microsoft Basic Render Driver"]) nvidia_present=true
-  gpu_live_probe chain: temp_c=52.0 source=d3dkmt adapter=Some("NVIDIA GeForce RTX 5070")
+  gpu_live_probe chain: temp_c=48.0 source=d3dkmt adapter=Some("NVIDIA GeForce RTX 5070")
   gpu_live_probe chain: fallback_init_error=None
-  gpu_live_probe d3dkmt: temp_c=52.0 adapter=Some("NVIDIA GeForce RTX 5070")
-  gpu_live_probe nvml: temp_c=52.0 adapter=Some("NVIDIA GeForce RTX 5070")
+  gpu_live_probe d3dkmt: temp_c=48.0 adapter=Some("NVIDIA GeForce RTX 5070")
+  gpu_live_probe nvml: temp_c=48.0 adapter=Some("NVIDIA GeForce RTX 5070")
   test result: ok. 1 passed; 0 failed; 0 ignored
 
 cargo test -p monitor-de-barra --test probe_live -- --ignored --nocapture
   taskbar=65874 orientation=HorizontalBottom bar=(0,0..2560,48) tray_left=2206 buttons_right=1611
-  occupied=[(950,995)…(1567,1611)] elapsed=49.9208ms
+  occupied=[(950,995)…(1567,1611)] elapsed=51.8227ms
   test result: ok. 1 passed; 0 failed
 
 cargo test -p monitor-de-barra --test taskbar_live -- --ignored --nocapture --test-threads=1
   live_close_and_shutdown_during_open_menu_stay_safe: WM_CLOSE com menu aberto encerrou sem travar;
-    Shutdown com menu aberto retornou em 5.6371ms
+    Shutdown com menu aberto retornou em 12.7139ms
   live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up:
-    PlacementChanged(Full) em 37.2459ms; TrayOnly -> Hidden em 5.6552ms;
-    TrayOnly liberado -> Full em 10.1458949s
+    PlacementChanged(Full) em 30.5591ms; TrayOnly -> Hidden em 4.8957ms;
+    TrayOnly liberado -> Full em 10.140412s;
+    Hover e clique esquerdo em área vazia do segmento GPU: OK;
+    Clique direito em área vazia do segmento GPU abriu o menu: OK
   test result: ok. 2 passed; 0 failed
 ```
 
@@ -206,7 +288,10 @@ visível não foi exercitado ao vivo.
   externos (abertos só por clique, via allowlist exata `ALLOWED_URLS`): `open-meteo.com`,
   `creativecommons.org`, `www.geonames.org`, `ipdata.co`, `pawnio.eu`,
   `github.com/namazso/PawnIO`, `github.com/namazso/PawnIO.Modules`. `http://` só aparece em
-  testes (loopback local e caso de downgrade rejeitado).
+  testes (loopback local e caso de redirecionamento 302 que não é seguido). O cliente
+  WinHTTP usa `WINHTTP_OPTION_REDIRECT_POLICY_NEVER`; `Retry-After` é limitado a 1800 s.
+  Licenças de terceiros: `licenses/` cobre os 291 crates do grafo Windows com textos
+  completos e copyrights (ver `THIRD-PARTY-NOTICES.md` seção 7).
 - Logs: o app normal só usa `OutputDebugStringW` (`debug_log`), sem URL, cabeçalhos, IP ou
   coordenadas; `net.rs` não loga URL/cabeçalho/corpo; `logs\setup.log` grava apenas tempo
   Unix, modo, etapa, categoria de erro e código. Nenhum arquivo de log foi criado no modo
@@ -220,19 +305,23 @@ visível não foi exercitado ao vivo.
 
 ## Testes automatizados por crate (detalhe)
 
-- `monitor-core` (94 + 23 + 6): domínio e formatação, configuração/validação, store atômico
-  com backup/quarentena/schema futuro, WinHTTP local (GET, 429/`Retry-After`, timeout,
-  corpo grande, recusa de downgrade/CRLF), clima/geolocalização/geocodificação/backoff/
-  cache, sensores (D3DKMT, NVML fallback, `SensorService` com deduplicação e backoff),
-  `cpu_ipc` (seqlock, status, faixa), protocolo do painel (`ui_ipc`) e transporte
-  (`ui_transport`: ACL/SID, segunda conexão, reconexão, PID/versão errados).
+- `monitor-core` (94 + 23 + 7): domínio e formatação, configuração/validação, store atômico
+  com backup/quarentena/schema futuro, WinHTTP local (GET, 429/`Retry-After` limitado,
+  timeout, corpo grande, redirecionamento 302 não seguido, recusa de esquema/CRLF),
+  clima/geolocalização/geocodificação/backoff/cache, sensores (D3DKMT, NVML fallback,
+  `SensorService` com deduplicação e backoff), `cpu_ipc` (seqlock, status, faixa),
+  protocolo do painel (`ui_ipc`) e transporte (`ui_transport`: ACL/SID com buffer de token
+  alinhado, segunda conexão, reconexão, PID/versão errados).
 - `monitor-cputemp` (16): fórmulas públicas Zen/Intel, offsets de modelo, faixa 1–125 °C,
   IOCTLs, ordem de procura de módulos (instalado → `pawnio\`), serviço/seqlock/SDDL.
-- `monitor-de-barra` lib (200): estado/comandos, backend/coordenador com portas falsas,
-  workers, autostart (`FakeRegistryOps` + `StartupApproved`), posicionamento e histerese,
-  probe UIA (classificação pura), render D2D/DWrite, ícones de bandeja, `setup_cpu`
-  (16 testes), integração do auxiliar no backend (6) e estado (3).
-- `monitor-de-barra-ui` lib (18): os 14 testes nomeados no plano (`initial_tab_is_climate_on_first_run_unless_overridden`,
+- `monitor-de-barra` lib (217): estado/comandos e dicas de clima velho, backend/coordenador
+  com portas falsas (incluindo troca/limpeza de localização, flush de saves no shutdown e
+  PATH verbatim), workers (clima com geração/descarte de fetch antigo e `Retry-After`
+  limitado, sensores, persistência), autostart (`FakeRegistryOps` + `StartupApproved`),
+  posicionamento e histerese, `PowerCycle` de retomada, probe UIA (classificação pura),
+  render D2D/DWrite (alfa de hit-test), ícones/ordem de notificação da bandeja, `setup_cpu`
+  (17 testes), integração do auxiliar no backend (6) e estado (3).
+- `monitor-de-barra-ui` lib (20): os 14 testes nomeados no plano (`initial_tab_is_climate_on_first_run_unless_overridden`,
   `arrow_and_ctrl_tab_changes_cycle_all_tabs`, `search_requires_three_chars_and_debounces`,
   `search_results_ignore_stale_request_id`, `save_toast_only_on_new_saved_timestamp`,
   `save_failure_sets_banner_until_next_snapshot`, `pending_command_disables_only_its_control`,
@@ -240,8 +329,10 @@ visível não foi exercitado ao vivo.
   `helper_state_maps_to_expected_copy_and_action`, `preview_empty_when_all_hidden`,
   `accent_contrast_is_at_least_4_5_for_light_and_dark`, `high_contrast_uses_system_colors`,
   `palette_tokens_match_design_hex_values`) mais `weather_status_uses_freshness_and_age`,
-  `resolve_honors_theme_and_window_appearance`, `embeds_every_icon_as_svg` e
-  `pawnio_link_is_shown_only_for_applicable_helper_states`.
+  `resolve_honors_theme_and_window_appearance`, `embeds_every_icon_as_svg`,
+  `pawnio_link_is_shown_only_for_applicable_helper_states`,
+  `focus_contrast_holds_on_background_and_surface_for_windows_and_common_accents` e
+  `refresh_control_during_weather_cooldown_stays_enabled_and_shows_secondary_text`.
 
 ## Painel GPUI — evidências funcionais (Tarefa 12 e validação final)
 
@@ -272,10 +363,12 @@ Estados e controles percorridos em fake: prévia e lista de indicadores na ordem
 configurada; alternar GPU/CPU/Clima atualiza a prévia e gera “Salvo”; setas ↑/↓ trocam a
 ordem e ficam desabilitadas nas bordas; intervalos de Sensores (2/5/10 s) e Clima
 (15/30/60 min) enviam `SetRefresh` e refletem o snapshot; “Atualizar agora” com localização
-mostra “Dados atualizados” e inicia a contagem regressiva (“Atualizar em 4:59” → “4:56”);
-F5 durante o descanso atualiza os sensores e mostra “Sensores atualizados; clima em
-descanso”; sem localização o botão permanece habilitado. O foco que desaparece volta à
-raiz via `on_focus_lost`, preservando F5 e Ctrl+1/2/3.
+mostra “Dados atualizados”; durante o descanso de 5 min o botão continua habilitado e
+mostra o tempo restante como texto secundário (“Clima em descanso · 4:59” → “4:56”), e um
+clique (ou F5) atualiza os sensores e mostra “Sensores atualizados; clima em descanso”; o
+botão só desabilita enquanto há um `RefreshNow` pendente; sem localização o botão permanece
+habilitado. O foco que desaparece volta à raiz via `on_focus_lost`, preservando F5 e
+Ctrl+1/2/3.
 
 Clima: “Detectar por IP” mostra o aviso e só então habilita “Detectar” (envia
 `UseIpLocation`); “Escolher cidade” mostra “Cidade”/“Buscar cidade...”; a busca fake “sao”
@@ -353,7 +446,7 @@ foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba
   duplicar em banner global; leituras periódicas não criam regiões vivas nem são
   reanunciadas.
 - **Limitação do GPUI 0.3.0:** `aria-disabled` não é exposto; controles desabilitados
-  visualmente (setas nas bordas, botões durante pendência/descanso) não recebem
+  visualmente (setas nas bordas, botões durante pendência) não recebem
   clique/foco/teclado, mas a UIA os reporta com `enabled=True`.
 
 ### Dados reais (Tarefa 12, build de debug + release em 28/12/2026)
@@ -419,12 +512,13 @@ como sucesso; depende de autorização explícita do usuário.
 
 ### Cobertura sintética (sem UAC, winget, SCM ou Program Files)
 
-- `setup_cpu` (16): `service_bin_path_uses_program_files_cpu_helper`,
+- `setup_cpu` (17): `service_bin_path_uses_program_files_cpu_helper`,
   `required_files_lists_helper_and_three_pawnio_files`,
   `missing_required_files_detects_complete_and_incomplete_package_layout`,
   `resolve_source_file_falls_back_to_repo_helper_pawnio_in_dev_layout`,
   `copy_helper_files_copies_required_and_optional_notice`,
   `remove_helper_dir_only_deletes_folders_with_our_files`,
+  `failed_service_removal_preserves_helper_folder_and_reports_partial_removal`,
   `exit_code_to_status_maps_all_documented_codes`,
   `setup_error_maps_to_cli_exit_codes`, `setup_command_args_and_mode_parsing`,
   `setup_stage_labels_are_stable`, `winget_arguments_match_plan`,
@@ -469,6 +563,20 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 - O Explorer não foi reiniciado; nenhuma chave de tema ou configuração do Windows foi
   alterada.
 
+## Empacotamento final
+
+- `scripts/collect-licenses.ps1` → `LICENSES OK: 291 crates, 516 arquivos copiados` (+10
+  `NOTICE.txt` para crates sem arquivo no pacote publicado; 13 textos canônicos +
+  `licenses/INDEX.md` = 539 arquivos em `licenses/`).
+- `scripts/package.ps1` → **PASS**: `dist/monitor-de-barra-v0.1.0-win-x64.zip`, **559
+  entradas** (20 entradas originais + 539 de `licenses/`), três executáveis na raiz,
+  `pawnio/`, `licenses/` e docs atualizados.
+- Tamanho final do zip: **7.840.542 bytes**.
+- SHA-256 final do zip: **`71996d13fb91986d6b61d1520e7063e044cb9814b46020d3da325767b309b3a2`**.
+- O zip é gerado a partir deste commit; como um arquivo não pode conter o próprio
+  SHA-256, esta seção no repositório registra o tamanho e o hash do arquivo entregue
+  (a cópia interna de `docs/TESTING.md` no zip traz esta redação sem o hash).
+
 ## Pendências explícitas (não verificadas)
 
 | Item | Situação | Observação |
@@ -493,5 +601,5 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 | Reinstalar sobre instalação existente / atualização de versão | **Pendente** | Sem instalador; não testado sobrescrever pasta em uso |
 | Narrador com áudio | **Pendente** | Processo iniciado e árvore UIA/AccessKit inspecionada; sem captura de áudio nesta sessão |
 | `aria-disabled` em controles desabilitados | **Limitação da pilha oficial** | GPUI 0.3.0 não expõe `aria-disabled`; comportamento funcional de desabilitado ok |
-| Orçamentos de memória/CPU | **PASS nos orçamentos finais; tetos originais não atingidos** | Orçamentos finais (controlador, 28/12/2026, sujeitos a confirmação): núcleo ≤ 10 MB privados (8,07–8,46), ≤ 35 MB WS (31,4–33,0), ≤ 0,8% de um núcleo (0,54–0,77%); painel ≤ 80 MB privados (75,4–76,0) e ≤ 60 MB WS (57,2–59,0). Os tetos originais (8 MB/25 MB/0,1%; painel 60→70 MB) não são atingidos; opções (painel Win32, probe em processo separado, GDI, cadência UIA maior) em `docs/PERF.md` |
+| Orçamentos de memória/CPU | **PASS preliminar nos orçamentos finais (sujeitos a confirmação do usuário); tetos originais não atingidos** | Orçamentos finais (controlador, 28/12/2026, sujeitos a confirmação): núcleo ≤ 10 MB privados (medido 8,07–8,46 MB, incluindo a execução de confirmação 8,46/32,97), ≤ 35 MB WS (31,4–33,0 MB), ≤ 0,8% de um núcleo (0,54–0,77%); painel ≤ 80 MB privados (75,4–76,0) e ≤ 60 MB WS (57,2–59,0). Os tetos originais (8 MB/25 MB/0,1%; painel 60→70 MB) não são atingidos; opções (painel Win32, probe em processo separado, GDI, cadência UIA maior) em `docs/PERF.md`. A rodada final de correções não alterou memória/CPU de forma material (mudanças de comportamento/UI/docs; faixa com um passe de alfa por repaint) |
 | Assinatura de código / SmartScreen | **Não aplicável nesta versão** | Binários sem assinatura; aviso do SmartScreen pode aparecer |

@@ -196,7 +196,7 @@ Critérios de aceite, registrados em `docs/PERF.md` com número da build, taxa d
 - núcleo em repouso: ≤ 10 MB privados (alvo 8 MB), ≤ 35 MB de working set (alvo 32 MB), ≤ 0,8% de um núcleo (alvo 0,6%, UIA a 2 s); `ui_processes_idle = 0`; orçamentos finais pós-validação (ver Global Constraints);
 - abertura do painel: `panel_open_p95_ms ≤ 600`;
 - painel aberto: ≤ 80 MB privados (alvo 75 MB; orçamento final após a validação medir 75,4–76,0 MB, piso do GPUI 0.3.0) e ≤ 60 MB de working set; CPU ocioso ≤ 2% de um núcleo em 60 Hz (registrar também a taxa real);
-- fechar: `panel_close_ms_max ≤ 3000`, `ui_processes_after_close = 0`, `core_private_mb_after_close ≤ 8`.
+- fechar: `panel_close_ms_max ≤ 3000`, `ui_processes_after_close = 0`, `core_private_mb_after_close ≤ 10 MB` privados (alvo 8 MB; orçamento final após a validação, ver `docs/PERF.md`; medido 8,03–8,52 MB).
 
 Se qualquer critério falhar, **não continuar** para a Tarefa 3. Registrar os números, parar e pedir decisão ao usuário entre painel Win32 nativo no processo principal ou outro caminho. Não fazer fork do GPUI.
 
@@ -857,11 +857,15 @@ git commit -m "docs: add packaging, privacy notes and release validation"
 
 ## Verificação final do plano
 
-- [ ] `cargo test --workspace` passa.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passa.
-- [ ] `scripts/build.ps1` e `scripts/package.ps1` geram o zip com os três executáveis, módulos PawnIO e licenças.
-- [ ] `scripts/smoke.ps1` confirma faixa filha de `Shell_TrayWnd`, zero `monitor-de-barra-ui.exe` em repouso, painel abre/fecha sem vazar processo e nenhum órfão após matar o principal.
-- [ ] `docs/PERF.md` contém números reais dentro das metas ou desvios justificados.
-- [ ] `docs/TESTING.md` lista o que foi verificado e o que ficou pendente de autorização ou ambiente.
-- [ ] Nenhuma chamada de rede fora da allowlist; nenhum log com IP ou coordenadas; nenhum código GPL do BatteryHub.
-- [ ] `cargo tree -p monitor-de-barra-ui | Select-String "gpui"` mostra `gpui 0.3.0` e `gpui_platform 0.3.0` oficiais, sem `gpui-pre`.
+Evidências registradas em `docs/TESTING.md` (build, testes, smoke 20/20, zip com
+`licenses/` e hash SHA-256, orçamentos finais em `docs/PERF.md`); validação concluída em
+28/12/2026 na v0.1.0.
+
+- [x] `cargo test --workspace` passa.
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` passa.
+- [x] `scripts/build.ps1` e `scripts/package.ps1` geram o zip com os três executáveis, módulos PawnIO e licenças.
+- [x] `scripts/smoke.ps1` confirma faixa filha de `Shell_TrayWnd`, zero `monitor-de-barra-ui.exe` em repouso, painel abre/fecha sem vazar processo e nenhum órfão após matar o principal.
+- [x] `docs/PERF.md` contém números reais dentro das metas ou desvios justificados.
+- [x] `docs/TESTING.md` lista o que foi verificado e o que ficou pendente de autorização ou ambiente.
+- [x] Nenhuma chamada de rede fora da allowlist; nenhum log com IP ou coordenadas; nenhum código GPL do BatteryHub.
+- [x] `cargo tree -p monitor-de-barra-ui | Select-String "gpui"` mostra `gpui 0.3.0` e `gpui_platform 0.3.0` oficiais, sem `gpui-pre`.

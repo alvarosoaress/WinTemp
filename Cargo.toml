@@ -5,7 +5,7 @@ members = ["crates/core", "crates/app", "crates/ui", "crates/cputemp"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.97"
+rust-version = "1.101"
 
 [workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
