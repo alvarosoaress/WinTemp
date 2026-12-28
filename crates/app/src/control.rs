@@ -10,16 +10,17 @@ use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, IDC_ARROW, IDI_APPLICATION, LoadCursorW, LoadIconW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SW_HIDE, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, GWLP_USERDATA,
+    GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDI_APPLICATION, LoadCursorW, LoadIconW, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
+    SetWindowLongPtrW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
-use crate::backend::{self, BackendOptions, BackendRuntime};
+use crate::backend::{self, BackendEvent, BackendOptions, BackendRuntime};
 use crate::platform::panel::{PanelController, PanelEvent};
-use crate::tray::{Tray, TrayAction};
+use crate::tray::{Tray, TrayCallback, run_menu};
 
 /// Nome da janela oculta de controle (também usado pela instância única).
 pub const CONTROL_CLASS_NAME: &str = "MonitorDeBarra.Control";
@@ -71,6 +72,12 @@ struct ControlState {
     backend: BackendRuntime,
     control_rx: Receiver<ControlMsg>,
     last_snapshot: Option<Box<AppSnapshot>>,
+    /// Profundidade de menus nativos modais abertos (`TrackPopupMenuEx`).
+    modal_depth: u32,
+    /// `WM_CLOSE` chegou durante um menu modal; destruir quando o último retornar.
+    pending_close: bool,
+    /// Mensagem registrada `TaskbarCreated` (0 se o registro falhou).
+    taskbar_created: u32,
 }
 
 impl ControlState {
@@ -79,6 +86,9 @@ impl ControlState {
         while let Ok(message) = self.control_rx.try_recv() {
             match message {
                 ControlMsg::Snapshot(snapshot) => {
+                    // Mantém a bandeja sincronizada com o último snapshot (inclui o
+                    // menu marcável e o plano de ícones).
+                    self.tray.apply(&snapshot);
                     let changed = self.last_snapshot.as_ref().is_none_or(|previous| {
                         previous.save_status != snapshot.save_status
                             || previous.placement_mode != snapshot.placement_mode
@@ -92,6 +102,8 @@ impl ControlState {
             }
         }
         if quit {
+            // Posta (não chama DestroyWindow direto): se houver menu modal, o
+            // WM_CLOSE será tratado com adiamento seguro pelo laço de mensagens.
             unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -152,6 +164,7 @@ pub fn run(silent: bool) -> Result<(), crate::AppError> {
             None,
         )
     }?;
+    let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
     let ui_exe = ui_executable_path()?;
     let (panel_tx, panel_rx) = mpsc::channel::<PanelEvent>();
@@ -186,24 +199,15 @@ pub fn run(silent: bool) -> Result<(), crate::AppError> {
         }
     };
 
-    let tray = match Tray::new(hwnd) {
-        Ok(tray) => tray,
-        Err(error) => {
-            drop(backend);
-            panel.shutdown();
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            return Err(error.into());
-        }
-    };
-
     let state = Box::new(ControlState {
         panel,
-        tray,
+        tray: Tray::new(hwnd),
         backend,
         control_rx,
         last_snapshot: None,
+        modal_depth: 0,
+        pending_close: false,
+        taskbar_created,
     });
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
@@ -261,12 +265,97 @@ fn state_mut(hwnd: HWND) -> Option<&'static mut ControlState> {
     }
 }
 
+/// Trata `WM_APP_TRAY` sem manter empréstimo de `ControlState` durante o menu modal.
+///
+/// `TrackPopupMenuEx` despacha mensagens da thread (inclusive `WM_APP_CONTROL_MSG` e
+/// `WM_CLOSE`). O estado é emprestado só antes/depois do menu; se um `WM_CLOSE` chegar
+/// durante o menu, `close_or_defer` marca `pending_close` e encerra o menu, e a janela
+/// só é destruída depois que o último `run_menu` retorna e o empréstimo termina.
+unsafe fn handle_tray_callback(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let callback = match state_mut(hwnd) {
+        Some(state) => state.tray.on_callback(wparam, lparam),
+        None => TrayCallback::None,
+    };
+    let mut destroy_now = false;
+    let mut closing = false;
+    let chosen = match callback {
+        TrayCallback::None => None,
+        TrayCallback::Command(command) => Some(command),
+        TrayCallback::ShowMenu(menu) => {
+            if let Some(state) = state_mut(hwnd) {
+                state.modal_depth = state.modal_depth.saturating_add(1);
+            }
+            // Sem empréstimo de `ControlState` durante o laço modal.
+            let chosen = run_menu(menu);
+            if let Some(state) = state_mut(hwnd) {
+                state.modal_depth = state.modal_depth.saturating_sub(1);
+                if state.modal_depth == 0 && state.pending_close {
+                    state.pending_close = false;
+                    destroy_now = true;
+                }
+                closing = state.pending_close;
+            }
+            chosen
+        }
+    };
+    if destroy_now {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    if closing {
+        return;
+    }
+    if let Some(command) = chosen
+        && let Some(state) = state(hwnd)
+    {
+        let _ = state
+            .backend
+            .handle()
+            .send(BackendEvent::TrayCommand(command));
+    }
+}
+
+/// Fecha a janela agora, ou adia até o menu modal retornar.
+unsafe fn close_or_defer(hwnd: HWND) {
+    let mut destroy_now = true;
+    let mut end_menu = false;
+    if let Some(state) = state_mut(hwnd)
+        && state.modal_depth > 0
+    {
+        state.pending_close = true;
+        destroy_now = false;
+        end_menu = true;
+    }
+    if end_menu {
+        unsafe {
+            let _ = EndMenu();
+        }
+    }
+    if destroy_now {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Explorer reiniciou: recria os ícones do plano atual.
+    if let Some(state) = state(hwnd) {
+        let taskbar_created = state.taskbar_created;
+        if taskbar_created != 0 && message == taskbar_created {
+            if let Some(state) = state_mut(hwnd) {
+                state.tray.re_add_all();
+            }
+            return LRESULT(0);
+        }
+    }
     match message {
         WM_APP_OPEN_PANEL => {
             if let Some(state) = state(hwnd) {
@@ -281,24 +370,14 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_APP_TRAY => {
-            if let Some(state) = state(hwnd) {
-                match state.tray.on_callback(lparam) {
-                    Some(TrayAction::OpenPanel) => state.panel.open(PanelTab::Panel),
-                    Some(TrayAction::RefreshNow) => {
-                        // A Task 11 troca a bandeja e liga este item ao coordenador.
-                        crate::debug_log("bandeja: Atualizar agora (a ligar na Task 11)");
-                    }
-                    Some(TrayAction::Exit) => unsafe {
-                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                    },
-                    None => {}
-                }
+            unsafe {
+                handle_tray_callback(hwnd, wparam, lparam);
             }
             LRESULT(0)
         }
         WM_CLOSE => {
             unsafe {
-                let _ = DestroyWindow(hwnd);
+                close_or_defer(hwnd);
             }
             LRESULT(0)
         }
@@ -311,6 +390,7 @@ unsafe extern "system" fn window_proc(
                     // Coordenador primeiro (ele também pede o encerramento do painel).
                     state.backend.shutdown();
                     state.panel.shutdown();
+                    // Dropar `state` remove os ícones da bandeja e destrói os HICONs.
                     drop(state);
                 }
             }

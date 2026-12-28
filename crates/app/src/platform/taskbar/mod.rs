@@ -22,4 +22,6 @@ pub enum TaskbarEvent {
     RefreshRequested,
     QuitRequested,
     HoverChanged(Option<IndicatorKind>),
+    /// O sistema retomou de suspensão; o coordenador agenda a atualização coordenada.
+    Resumed,
 }

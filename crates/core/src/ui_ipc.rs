@@ -243,6 +243,8 @@ pub struct AppSnapshot {
     pub placement_mode: PlacementMode,
     pub first_run: bool,
     pub attribution_links: Vec<AttributionLink>,
+    /// Estado efetivo do início com o Windows, lido do registro a cada snapshot.
+    pub startup_effective: bool,
 }
 
 /// Mensagens enviadas pelo coordenador ao painel.
@@ -432,6 +434,7 @@ pub(crate) fn sample_snapshot_for_tests() -> AppSnapshot {
             label: "Open-Meteo".to_string(),
             url: "https://open-meteo.com/".to_string(),
         }],
+        startup_effective: true,
     }
 }
 
@@ -640,6 +643,9 @@ mod tests {
         assert_eq!(decode_frame::<UiClientMessage>(&encoded).unwrap(), hello);
 
         let snapshot = sample_snapshot_for_tests();
+        assert!(snapshot.startup_effective);
+        let snapshot_json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(snapshot_json["startup_effective"], serde_json::json!(true));
         let server_messages = vec![
             UiServerMessage::Welcome {
                 protocol_version: UI_PROTOCOL_VERSION,

@@ -55,6 +55,7 @@ pub struct AppSnapshotInput<'a> {
     pub weather: &'a WeatherView,
     pub helper: &'a HelperStatus,
     pub placement_mode: PlacementMode,
+    pub startup_effective: bool,
 }
 
 /// Resultado da validação de um comando: uma configuração candidata ou uma ação
@@ -101,6 +102,7 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
         placement_mode: input.placement_mode,
         first_run: matches!(input.config.weather.location, LocationSetting::Unset),
         attribution_links: attribution_links(input.weather.place.as_ref()),
+        startup_effective: input.startup_effective,
     }
 }
 
@@ -226,10 +228,12 @@ pub fn validate_command(
             config,
             |candidate| candidate.tray.fallback_icon_mode = *mode,
         )?)),
-        UiCommand::SetStartup { .. } => Err(UiError::new(
-            UiErrorCode::NotReady,
-            "Iniciar com o Windows estará disponível em breve",
-        )),
+        // O efeito no registro (autostart::set) acontece no coordenador antes do save;
+        // aqui só montamos a configuração candidata, sem tocar no Windows.
+        UiCommand::SetStartup { enabled } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.startup.with_windows = *enabled,
+        )?)),
         UiCommand::UseIpLocation => Ok(ConfigChange::Config(validate_candidate(
             config,
             |candidate| candidate.weather.location = LocationSetting::Ip,
@@ -588,6 +592,7 @@ mod tests {
             weather,
             helper: &helper,
             placement_mode: PlacementMode::Full,
+            startup_effective: false,
         })
     }
 
@@ -1031,15 +1036,64 @@ mod tests {
     }
 
     #[test]
-    fn set_startup_and_cpu_helper_commands_return_not_ready() {
+    fn cpu_helper_commands_return_not_ready() {
         let config = Config::default();
-        for command in [
-            UiCommand::SetStartup { enabled: true },
-            UiCommand::ActivateCpuHelper,
-            UiCommand::RemoveCpuHelper,
-        ] {
+        for command in [UiCommand::ActivateCpuHelper, UiCommand::RemoveCpuHelper] {
             let error = validate_command(&config, &command, 0, None).unwrap_err();
             assert_eq!(error.code, UiErrorCode::NotReady, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn set_startup_builds_candidate_config_without_touching_windows() {
+        let config = Config::default();
+        let enabled =
+            validate_command(&config, &UiCommand::SetStartup { enabled: true }, 0, None).unwrap();
+        let ConfigChange::Config(candidate) = enabled else {
+            panic!("esperado ConfigChange::Config");
+        };
+        assert!(candidate.startup.with_windows);
+        assert!(!config.startup.with_windows, "config original intacta");
+
+        let mut enabled_config = Config::default();
+        enabled_config.startup.with_windows = true;
+        let disabled = apply_change(
+            enabled_config.clone(),
+            validate_command(
+                &enabled_config,
+                &UiCommand::SetStartup { enabled: false },
+                0,
+                None,
+            )
+            .unwrap(),
+        );
+        assert!(!disabled.startup.with_windows);
+    }
+
+    #[test]
+    fn build_snapshot_carries_startup_effective() {
+        let config = Config::default();
+        let readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: reading_ok(52.0),
+        };
+        let weather = weather_needs_location();
+        let save_status = SaveStatus::Idle;
+        let load_status = ConfigLoadStatus::Normal;
+        let helper = derive_helper_status(&readings.cpu);
+        for effective in [false, true] {
+            let snapshot = build_snapshot(&AppSnapshotInput {
+                version: "0.1.0",
+                save_status: &save_status,
+                config_load_status: &load_status,
+                config: &config,
+                readings: &readings,
+                weather: &weather,
+                helper: &helper,
+                placement_mode: PlacementMode::Full,
+                startup_effective: effective,
+            });
+            assert_eq!(snapshot.startup_effective, effective);
         }
     }
 

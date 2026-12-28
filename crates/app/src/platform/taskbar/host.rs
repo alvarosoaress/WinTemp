@@ -1240,8 +1240,11 @@ impl HostState {
         if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
             self.suspended = false;
             self.dirty = true;
-            // Pede atualização ao backend e força um snapshot agora; repete em 2 s.
-            self.send_event(TaskbarEvent::RefreshRequested);
+            // Fluxo de retomada: a barra avisa o coordenador uma vez (`Resumed`); ele
+            // espera 2 s e publica um único `RefreshRequested`, que atualiza sensores e
+            // clima (respeitando o descanso de 5 min do clima). A barra acorda o probe
+            // agora e de novo no timer de 2 s para forçar um snapshot novo.
+            self.send_event(TaskbarEvent::Resumed);
             if let Some(probe) = &self.probe {
                 probe.wake();
             }

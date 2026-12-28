@@ -23,12 +23,14 @@ use monitor_core::ui_ipc::{
 use monitor_core::weather::WeatherError;
 
 use crate::control::{ControlMsg, ControlNotifier};
+use crate::platform::autostart::{self, FakeRegistryOps, RegistryOps, WinRegistryOps};
 use crate::platform::panel::{PanelController, PanelEvent, UiSink};
 use crate::platform::taskbar::{StripModel, TaskbarEvent, TaskbarHandle};
 use crate::state::{
     AppSnapshotInput, ConfigChange, build_snapshot, derive_helper_status, validate_command,
     weather_loading,
 };
+use crate::tray::TrayCommand;
 use crate::workers::{
     persistence, persistence::PersistenceWorker, sensors, sensors::SensorWorker, weather,
     weather::WeatherWorker,
@@ -76,6 +78,7 @@ pub enum BackendEvent {
     },
     PlacementChanged(PlacementMode),
     Taskbar(TaskbarEvent),
+    TrayCommand(crate::tray::TrayCommand),
     Resumed,
     Shutdown,
 }
@@ -108,6 +111,10 @@ pub trait BackendPorts {
     fn notify_control(&mut self, message: ControlMsg);
     fn open_external(&mut self, url: &str) -> Result<(), String>;
     fn open_logs(&mut self) -> Result<(), String>;
+    /// Estado efetivo do início com o Windows, lido do registro a cada snapshot.
+    fn startup_effective(&mut self) -> bool;
+    /// Aplica `autostart::set` no registro (falha vira `SaveFailed` sem salvar config).
+    fn autostart_set(&mut self, enabled: bool) -> Result<(), String>;
     fn schedule_resume_refresh(&mut self);
     fn shutdown(&mut self);
 }
@@ -242,19 +249,20 @@ fn backend_thread(options: BackendOptions, tx: Sender<BackendEvent>, rx: Receive
             .name("monitor-taskbar-bridge".to_owned())
             .spawn(move || {
                 while let Ok(event) = taskbar_rx.recv() {
-                    let mapped = match event {
-                        TaskbarEvent::PlacementChanged(mode) => {
-                            BackendEvent::PlacementChanged(mode)
-                        }
-                        other => BackendEvent::Taskbar(other),
-                    };
-                    if tx.send(mapped).is_err() {
+                    if tx.send(map_taskbar_event(event)).is_err() {
                         break;
                     }
                 }
             });
     }
     let taskbar = TaskbarHandle::spawn(taskbar_tx);
+    // Em modo fake o registro é em memória: nenhum teste ou execução fake toca HKCU.
+    let exe_path = std::env::current_exe().ok();
+    let registry: Box<dyn RegistryOps> = if fake {
+        Box::new(FakeRegistryOps::shared())
+    } else {
+        Box::new(WinRegistryOps)
+    };
 
     let mut ports = RealPorts {
         sensors,
@@ -264,6 +272,8 @@ fn backend_thread(options: BackendOptions, tx: Sender<BackendEvent>, rx: Receive
         panel,
         control,
         config_dir,
+        registry,
+        exe_path,
         events: tx.clone(),
     };
 
@@ -277,6 +287,18 @@ fn backend_thread(options: BackendOptions, tx: Sender<BackendEvent>, rx: Receive
         coordinator.handle_event(event, &mut ports);
     }
     ports.shutdown();
+}
+
+/// Traduz eventos da thread da barra nos eventos do coordenador.
+///
+/// `Resumed` vira o evento próprio do coordenador (que agenda a atualização
+/// coordenada depois de 2 s); os demais seguem como `Taskbar`.
+fn map_taskbar_event(event: TaskbarEvent) -> BackendEvent {
+    match event {
+        TaskbarEvent::PlacementChanged(mode) => BackendEvent::PlacementChanged(mode),
+        TaskbarEvent::Resumed => BackendEvent::Resumed,
+        other => BackendEvent::Taskbar(other),
+    }
 }
 
 /// Converte o status de carga do `ConfigStore` no tipo do protocolo.
@@ -301,6 +323,8 @@ struct RealPorts {
     panel: Arc<PanelController>,
     control: ControlNotifier,
     config_dir: PathBuf,
+    registry: Box<dyn RegistryOps>,
+    exe_path: Option<PathBuf>,
     events: Sender<BackendEvent>,
 }
 
@@ -392,6 +416,24 @@ impl BackendPorts for RealPorts {
         self.open_logs_dir()
     }
 
+    fn startup_effective(&mut self) -> bool {
+        match &self.exe_path {
+            Some(exe_path) => autostart::is_enabled_with_ops(self.registry.as_ref(), exe_path),
+            None => false,
+        }
+    }
+
+    fn autostart_set(&mut self, enabled: bool) -> Result<(), String> {
+        let Some(exe_path) = &self.exe_path else {
+            return Err("não foi possível descobrir o executável atual".to_string());
+        };
+        autostart::set_with_ops(self.registry.as_ref(), enabled, exe_path)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Retomada de energia: uma única atualização coordenada depois de 2 s
+    /// (sensores e clima via `RefreshRequested`, que respeita o descanso do clima).
+    /// O probe da barra é acordado pela própria thread da barra no timer de 2 s.
     fn schedule_resume_refresh(&mut self) {
         let events = self.events.clone();
         let _ = thread::Builder::new()
@@ -445,8 +487,9 @@ struct ActiveConnection {
 
 struct PendingSave {
     request_id: u64,
-    command_id: u64,
-    sink: UiSink,
+    /// Comando do painel que espera resposta; `None` em saves silenciosos (boot/bandeja).
+    command_id: Option<u64>,
+    sink: Option<UiSink>,
     candidate: Config,
 }
 
@@ -464,6 +507,7 @@ pub struct Coordinator {
     pending_saves: VecDeque<PendingSave>,
     next_save_request: u64,
     last_indicators: Option<Vec<monitor_core::domain::IndicatorView>>,
+    startup_effective: bool,
     clock: Box<dyn Clock>,
 }
 
@@ -489,11 +533,13 @@ impl Coordinator {
             pending_saves: VecDeque::new(),
             next_save_request: 1,
             last_indicators: None,
+            startup_effective: false,
             clock,
         }
     }
 
-    /// Efeitos iniciais: configura workers e barra e publica o primeiro snapshot.
+    /// Efeitos iniciais: configura workers e barra, reconcilia o autostart com o
+    /// registro e publica o primeiro snapshot.
     pub fn boot(&mut self, ports: &mut dyn BackendPorts) {
         ports.sensor_set_interval(Duration::from_secs(
             self.config.refresh.sensors_secs.max(1) as u64
@@ -501,6 +547,11 @@ impl Coordinator {
         ports.weather_configure(self.config.weather.location.clone(), self.config.refresh);
         if matches!(self.config.tray.mode, TrayMode::TrayOnly) {
             ports.taskbar_set_tray_only(true);
+        }
+        self.startup_effective = ports.startup_effective();
+        if autostart::reconcile_startup(&mut self.config, self.startup_effective) {
+            // Persiste o valor reconciliado pelo fluxo normal (save silencioso).
+            self.enqueue_background_save(self.config.clone(), ports);
         }
         self.publish(ports);
     }
@@ -515,6 +566,7 @@ impl Coordinator {
             weather: &self.weather,
             helper: &self.helper,
             placement_mode: self.placement,
+            startup_effective: self.startup_effective,
         })
     }
 
@@ -546,12 +598,15 @@ impl Coordinator {
             }
             BackendEvent::PlacementChanged(mode) => self.set_placement(mode, ports),
             BackendEvent::Taskbar(event) => self.on_taskbar_event(event, ports),
+            BackendEvent::TrayCommand(command) => self.on_tray_command(command, ports),
             BackendEvent::Resumed => ports.schedule_resume_refresh(),
             BackendEvent::Shutdown => {}
         }
     }
 
     fn publish(&mut self, ports: &mut dyn BackendPorts) {
+        // O estado efetivo do autostart é lido do registro em todo snapshot publicado.
+        self.startup_effective = ports.startup_effective();
         let snapshot = self.snapshot();
         if let Some(conn) = &self.conn {
             let _ = conn.sink.send(UiServerMessage::Snapshot(snapshot.clone()));
@@ -576,6 +631,7 @@ impl Coordinator {
                     conn_id,
                     sink: sink.clone(),
                 });
+                self.startup_effective = ports.startup_effective();
                 let snapshot = self.snapshot();
                 let _ = sink.send(UiServerMessage::Welcome {
                     protocol_version: UI_PROTOCOL_VERSION,
@@ -628,6 +684,18 @@ impl Coordinator {
         match validate_command(base, &command, now, self.last_manual_refresh) {
             Err(error) => self.reply(&sink, id, Err(error)),
             Ok(ConfigChange::Config(candidate)) => {
+                // `SetStartup` altera o registro primeiro; se falhar, responde erro e
+                // não grava config nem aplica `with_windows`.
+                if let UiCommand::SetStartup { enabled } = command
+                    && let Err(message) = ports.autostart_set(enabled)
+                {
+                    self.reply(
+                        &sink,
+                        id,
+                        Err(UiError::new(UiErrorCode::SaveFailed, message)),
+                    );
+                    return;
+                }
                 self.enqueue_save(sink, id, candidate, ports);
             }
             Ok(ConfigChange::SearchPlaces { query }) => {
@@ -690,13 +758,69 @@ impl Coordinator {
         let send_now = self.pending_saves.is_empty();
         self.pending_saves.push_back(PendingSave {
             request_id,
-            command_id,
-            sink,
+            command_id: Some(command_id),
+            sink: Some(sink),
             candidate,
         });
         if send_now {
             let front = self.pending_saves.front().expect("fila não vazia");
             ports.persist_save(front.request_id, front.candidate.clone());
+        }
+    }
+
+    /// Enfileira um save sem painel/UI esperando resposta (boot ou menu da bandeja).
+    fn enqueue_background_save(&mut self, candidate: Config, ports: &mut dyn BackendPorts) {
+        if self.pending_saves.len() >= MAX_PENDING_SAVES {
+            return;
+        }
+        let request_id = self.next_save_request;
+        self.next_save_request = self.next_save_request.wrapping_add(1).max(1);
+        let send_now = self.pending_saves.is_empty();
+        self.pending_saves.push_back(PendingSave {
+            request_id,
+            command_id: None,
+            sink: None,
+            candidate,
+        });
+        if send_now {
+            let front = self.pending_saves.front().expect("fila não vazia");
+            ports.persist_save(front.request_id, front.candidate.clone());
+        }
+    }
+
+    fn on_tray_command(&mut self, command: TrayCommand, ports: &mut dyn BackendPorts) {
+        match command {
+            TrayCommand::OpenSettings(tab) => ports.panel_open(tab),
+            TrayCommand::RefreshNow => self.refresh_all_without_ui(ports),
+            TrayCommand::SetIndicatorVisible(kind, visible) => {
+                let now = self.clock.now_unix();
+                let outcome = {
+                    let base = self
+                        .pending_saves
+                        .back()
+                        .map(|pending| &pending.candidate)
+                        .unwrap_or(&self.config);
+                    validate_command(
+                        base,
+                        &UiCommand::SetIndicatorVisible { kind, visible },
+                        now,
+                        self.last_manual_refresh,
+                    )
+                };
+                match outcome {
+                    Ok(ConfigChange::Config(candidate)) => {
+                        self.enqueue_background_save(candidate, ports);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        crate::debug_log(&format!(
+                            "bandeja: alteração de indicador recusada: {}",
+                            error.message
+                        ));
+                    }
+                }
+            }
+            TrayCommand::Quit => ports.notify_control(ControlMsg::Quit),
         }
     }
 
@@ -722,7 +846,9 @@ impl Coordinator {
                 };
                 self.apply_config_effects(&old, ports);
                 self.publish(ports);
-                self.reply(&pending.sink, pending.command_id, Ok(UiValue::None));
+                if let (Some(sink), Some(command_id)) = (&pending.sink, pending.command_id) {
+                    self.reply(sink, command_id, Ok(UiValue::None));
+                }
                 if let Some(next) = self.pending_saves.front() {
                     ports.persist_save(next.request_id, next.candidate.clone());
                 }
@@ -735,11 +861,13 @@ impl Coordinator {
                 };
                 self.publish(ports);
                 for pending in failed {
-                    self.reply(
-                        &pending.sink,
-                        pending.command_id,
-                        Err(UiError::new(UiErrorCode::SaveFailed, message.clone())),
-                    );
+                    if let (Some(sink), Some(command_id)) = (&pending.sink, pending.command_id) {
+                        self.reply(
+                            sink,
+                            command_id,
+                            Err(UiError::new(UiErrorCode::SaveFailed, message.clone())),
+                        );
+                    }
                 }
             }
         }
@@ -800,6 +928,7 @@ impl Coordinator {
             TaskbarEvent::RefreshRequested => self.refresh_all_without_ui(ports),
             TaskbarEvent::QuitRequested => ports.notify_control(ControlMsg::Quit),
             TaskbarEvent::HoverChanged(_) => {}
+            TaskbarEvent::Resumed => ports.schedule_resume_refresh(),
         }
     }
 
@@ -902,6 +1031,9 @@ mod tests {
         open_logs_calls: usize,
         external_result: Result<(), String>,
         logs_result: Result<(), String>,
+        registry_enabled: bool,
+        autostart_result: Result<(), String>,
+        autostart_set_calls: Vec<bool>,
         resume_schedules: usize,
         shutdown_calls: usize,
     }
@@ -923,6 +1055,9 @@ mod tests {
                 open_logs_calls: 0,
                 external_result: Ok(()),
                 logs_result: Ok(()),
+                registry_enabled: false,
+                autostart_result: Ok(()),
+                autostart_set_calls: Vec::new(),
                 resume_schedules: 0,
                 shutdown_calls: 0,
             }
@@ -967,6 +1102,17 @@ mod tests {
         fn open_logs(&mut self) -> Result<(), String> {
             self.open_logs_calls += 1;
             self.logs_result.clone()
+        }
+        fn startup_effective(&mut self) -> bool {
+            self.registry_enabled
+        }
+        fn autostart_set(&mut self, enabled: bool) -> Result<(), String> {
+            self.autostart_set_calls.push(enabled);
+            let result = self.autostart_result.clone();
+            if result.is_ok() {
+                self.registry_enabled = enabled;
+            }
+            result
         }
         fn schedule_resume_refresh(&mut self) {
             self.resume_schedules += 1;
@@ -1980,6 +2126,303 @@ mod tests {
         let view = weather_needs_location();
         assert_eq!(view.state, IndicatorState::Unavailable);
         assert_eq!(view.temp_c, None);
+    }
+
+    #[test]
+    fn set_startup_failure_replies_save_failed_without_saving_or_changing_snapshot() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+        let snapshots_before = ports
+            .control_msgs
+            .iter()
+            .filter(|msg| matches!(msg, ControlMsg::Snapshot(_)))
+            .count();
+        ports.autostart_result = Err("acesso negado ao registro".to_string());
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            21,
+            UiCommand::SetStartup { enabled: true },
+        );
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("esperado CommandResult");
+        };
+        assert_eq!(id, 21);
+        let error = result.unwrap_err();
+        assert_eq!(error.code, UiErrorCode::SaveFailed);
+        assert_eq!(error.message, "acesso negado ao registro");
+        assert_eq!(ports.autostart_set_calls, vec![true]);
+        assert!(ports.saves.is_empty(), "falha no registro não envia save");
+        assert!(!coordinator.config.startup.with_windows);
+        assert!(!ports.registry_enabled);
+        let snapshot = coordinator.snapshot();
+        assert!(!snapshot.config.startup.with_windows);
+        assert!(!snapshot.startup_effective);
+        let snapshots_after = ports
+            .control_msgs
+            .iter()
+            .filter(|msg| matches!(msg, ControlMsg::Snapshot(_)))
+            .count();
+        assert_eq!(snapshots_after, snapshots_before, "snapshot não muda");
+        assert!(rx.try_recv().is_err(), "nenhum snapshot extra é publicado");
+    }
+
+    #[test]
+    fn set_startup_success_calls_autostart_before_saving_and_updates_effective() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+        ports.autostart_result = Ok(());
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            22,
+            UiCommand::SetStartup { enabled: true },
+        );
+        assert_eq!(ports.autostart_set_calls, vec![true]);
+        assert!(ports.registry_enabled, "registro ligado antes do save");
+        assert_eq!(ports.saves.len(), 1);
+        assert!(ports.saves[0].1.startup.with_windows);
+        // Config só é aplicada depois do SaveResult(Ok).
+        assert!(!coordinator.config.startup.with_windows);
+        assert!(rx.try_recv().is_err(), "sem resposta antes de gravar");
+
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id: ports.saves[0].0,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
+        assert!(snapshot.config.startup.with_windows);
+        assert!(snapshot.startup_effective);
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("esperado CommandResult");
+        };
+        assert_eq!(id, 22);
+        assert_eq!(result, Ok(UiValue::None));
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            23,
+            UiCommand::SetStartup { enabled: false },
+        );
+        assert_eq!(ports.autostart_set_calls, vec![true, false]);
+        assert!(!ports.registry_enabled);
+        let request_id = ports.saves[1].0;
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
+        assert!(!snapshot.config.startup.with_windows);
+        assert!(!snapshot.startup_effective);
+    }
+
+    #[test]
+    fn boot_reconciles_startup_with_registry_and_persists() {
+        let clock = TestClock::new(1000);
+        let mut config = Config::default();
+        config.startup.with_windows = true;
+        let mut coordinator = Coordinator::new(
+            ConfigLoad {
+                config,
+                status: LoadStatus::Normal,
+            },
+            ConfigLoadStatus::Normal,
+            Box::new(clock),
+        );
+        let mut ports = MockPorts::new();
+        ports.registry_enabled = false;
+        coordinator.boot(&mut ports);
+
+        assert!(!coordinator.config.startup.with_windows);
+        assert_eq!(ports.saves.len(), 1, "valor reconciliado é persistido");
+        assert!(!ports.saves[0].1.startup.with_windows);
+        let snapshot = coordinator.snapshot();
+        assert!(!snapshot.config.startup.with_windows);
+        assert!(!snapshot.startup_effective);
+
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id: ports.saves[0].0,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        assert!(matches!(coordinator.save_status, SaveStatus::Saved { .. }));
+        assert!(!coordinator.config.startup.with_windows);
+
+        // Registro ligado no boot com config desligado: sincroniza para ligado.
+        let clock = TestClock::new(1000);
+        let mut coordinator = Coordinator::new(
+            ConfigLoad {
+                config: Config::default(),
+                status: LoadStatus::Normal,
+            },
+            ConfigLoadStatus::Normal,
+            Box::new(clock),
+        );
+        let mut ports = MockPorts::new();
+        ports.registry_enabled = true;
+        coordinator.boot(&mut ports);
+        assert!(coordinator.config.startup.with_windows);
+        assert_eq!(ports.saves.len(), 1);
+        assert!(ports.saves[0].1.startup.with_windows);
+        assert!(coordinator.snapshot().startup_effective);
+    }
+
+    #[test]
+    fn boot_without_startup_change_does_not_save() {
+        let (_coordinator, _clock, ports) = setup(Config::default());
+        assert!(ports.saves.is_empty());
+    }
+
+    #[test]
+    fn startup_effective_is_read_from_registry_on_every_publish() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        assert!(!coordinator.snapshot().startup_effective);
+        ports.registry_enabled = true;
+        coordinator.handle_event(BackendEvent::Sensors(sensor_update(46.0, 53.0)), &mut ports);
+        assert!(coordinator.snapshot().startup_effective);
+        let last_snapshot = ports
+            .control_msgs
+            .iter()
+            .rev()
+            .find_map(|msg| match msg {
+                ControlMsg::Snapshot(snapshot) => Some(snapshot.startup_effective),
+                _ => None,
+            })
+            .expect("snapshot de controle");
+        assert!(last_snapshot);
+
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let UiServerMessage::Welcome { snapshot, .. } = recv(&rx) else {
+            panic!("esperado Welcome");
+        };
+        assert!(snapshot.startup_effective);
+    }
+
+    #[test]
+    fn tray_refresh_now_refreshes_sensors_and_respects_weather_cooldown() {
+        let (mut coordinator, clock, mut ports) = setup(manual_config());
+        clock.set(1_000_000);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::RefreshNow),
+            &mut ports,
+        );
+        assert_eq!(ports.sensor_refresh_calls, 1);
+        assert_eq!(ports.weather_refresh_calls, 1);
+        assert_eq!(ports.saves.len(), 0);
+
+        clock.advance(100);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::RefreshNow),
+            &mut ports,
+        );
+        assert_eq!(ports.sensor_refresh_calls, 2, "sensores sempre atualizam");
+        assert_eq!(
+            ports.weather_refresh_calls, 1,
+            "clima em descanso de 5 min não atualiza"
+        );
+
+        clock.advance(200);
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::RefreshNow),
+            &mut ports,
+        );
+        assert_eq!(ports.sensor_refresh_calls, 3);
+        assert_eq!(ports.weather_refresh_calls, 2);
+    }
+
+    #[test]
+    fn tray_commands_open_panel_toggle_indicator_and_quit() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::OpenSettings(PanelTab::Climate)),
+            &mut ports,
+        );
+        assert_eq!(ports.panel_opens, vec![PanelTab::Climate]);
+
+        coordinator.handle_event(
+            BackendEvent::TrayCommand(TrayCommand::SetIndicatorVisible(IndicatorKind::Cpu, false)),
+            &mut ports,
+        );
+        assert_eq!(ports.saves.len(), 1);
+        assert!(!ports.saves[0].1.indicators.is_visible(IndicatorKind::Cpu));
+        assert!(
+            coordinator.config.indicators.is_visible(IndicatorKind::Cpu),
+            "config só muda depois do SaveResult(Ok)"
+        );
+        let request_id = ports.saves[0].0;
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        assert!(!coordinator.config.indicators.is_visible(IndicatorKind::Cpu));
+        let snapshot = coordinator.snapshot();
+        assert!(
+            snapshot
+                .indicators
+                .iter()
+                .all(|view| view.kind != IndicatorKind::Cpu)
+        );
+
+        coordinator.handle_event(BackendEvent::TrayCommand(TrayCommand::Quit), &mut ports);
+        assert!(
+            ports
+                .control_msgs
+                .iter()
+                .any(|msg| matches!(msg, ControlMsg::Quit))
+        );
+    }
+
+    #[test]
+    fn taskbar_resumed_routes_to_backend_resumed_and_schedules_refresh() {
+        assert!(matches!(
+            map_taskbar_event(TaskbarEvent::Resumed),
+            BackendEvent::Resumed
+        ));
+        assert!(matches!(
+            map_taskbar_event(TaskbarEvent::PlacementChanged(PlacementMode::Full)),
+            BackendEvent::PlacementChanged(PlacementMode::Full)
+        ));
+        assert!(matches!(
+            map_taskbar_event(TaskbarEvent::RefreshRequested),
+            BackendEvent::Taskbar(TaskbarEvent::RefreshRequested)
+        ));
+
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
+        coordinator.handle_event(BackendEvent::Taskbar(TaskbarEvent::Resumed), &mut ports);
+        assert_eq!(ports.resume_schedules, 1);
+        // A retomada não atualiza na hora: o coordenador espera 2 s e dispara um
+        // único RefreshRequested, que então atualiza sensores e clima.
+        assert_eq!(ports.sensor_refresh_calls, 0);
+        assert_eq!(ports.weather_refresh_calls, 0);
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::RefreshRequested),
+            &mut ports,
+        );
+        assert_eq!(ports.sensor_refresh_calls, 1);
+        assert_eq!(ports.weather_refresh_calls, 1);
     }
 
     #[test]
