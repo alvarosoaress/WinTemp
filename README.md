@@ -45,7 +45,9 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
 ## Requisitos
 
 - Windows 11 x64 (alvo: 24H2, 25H2 e 26H2; validado nesta máquina com Windows 11 Pro build
-  26300, 26H2) com driver de vídeo compatível com Direct3D 11 para o painel.
+  26300, 26H2) com driver de vídeo compatível com Direct3D 11 para o painel. A faixa e os
+  ícones da bandeja usam Direct2D em modo software (WARP) no processo principal, sem
+  carregar o driver D3D11 da GPU.
 - Windows 10 22H2 x64 tem caminho de fallback no código, mas não foi validado; a faixa na
   barra não é prometida nessa versão.
 - Não usa WebView2, .NET, Electron, HTML, CSS, JavaScript ou npm. Não há instalador: o
@@ -154,11 +156,13 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   [docs/TESTING.md](docs/TESTING.md).
 - **GPUI fixado em `=0.3.0`.** O painel usa os crates oficiais `gpui` e `gpui_platform`
   0.3.0 (pré-1.0), sem forks. O processo do painel só existe enquanto a janela está aberta.
-- **Consumo acima do orçamento do design nesta build:** o processo principal mediu cerca
-  de 62–64 MB privados e ~1,1% de um núcleo em repouso (metas: ≤ 8 MB e ≤ 0,1%), e o
-  painel mediu ~76 MB privados (teto revisado: 70 MB). Os números, a comparação e as causas
-  prováveis estão em [docs/PERF.md](docs/PERF.md). Esta é uma regressão de tarefas
-  anteriores, registrada sem correção nesta entrega de documentação.
+- **Consumo ainda acima de parte dos orçamentos nesta build:** depois de trocar a faixa e a
+  bandeja para Direct2D em modo software e usar leitura UIA em cache, o processo principal
+  mediu 8,07–8,25 MB privados (meta ≤ 8 MB), 31,4–32,5 MB de working set (meta ≤ 25 MB) e
+  0,54–0,77% de um núcleo em repouso (meta ≤ 0,1%, mantida a cadência UIA de 2 s). O painel
+  mediu 75,4–76,0 MB privados (teto revisado de 70 MB; working set 57,2–59,0 MB dentro de
+  60 MB). O teto do painel e o orçamento de CPU do núcleo aguardam decisão do
+  controlador/usuário; números, causas e opções em [docs/PERF.md](docs/PERF.md).
 - **Binários sem assinatura** nesta versão e **clima da Open-Meteo** no plano gratuito é
   destinado a uso não comercial.
 - **Reinstalar sobre uma instalação existente** é só substituir os arquivos com o app

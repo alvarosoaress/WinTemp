@@ -1,17 +1,16 @@
-# Desempenho — build final v0.1.0
+# Desempenho — build final v0.1.0 (pós-correção de desempenho)
 
 **Data das medições:** 28/12/2026, horário local (UTC-03:00)
-**Build medida:** Monitor de Barra 0.1.0, código de produção em `9807565` + scripts/docs
-da Tarefa 14 (nenhuma alteração de produção); `monitor-de-barra.exe` 2.270.720 bytes,
-`monitor-de-barra-ui.exe` 15.203.328 bytes, `monitor-cputemp.exe` 233.984 bytes (release).
+**Build medida:** Monitor de Barra 0.1.0 com a correção de desempenho sobre `a3bf62c`
+(D2D em modo software na faixa e na bandeja + leitura UIA em cache); `monitor-de-barra.exe`
+2.273.280 bytes, `monitor-de-barra-ui.exe` 15.203.328 bytes, `monitor-cputemp.exe`
+233.984 bytes (release).
 **Sistema:** Windows 11 Pro 10.0.26300 (x64), 2560×1440, taxa de atualização do monitor
 180 Hz (`Win32_VideoController.CurrentRefreshRate`).
 **Hardware:** AMD Ryzen 7 5700X (8 núcleos, 16 threads), NVIDIA GeForce RTX 5070 (driver
 com D3DKMT e NVML), 2560×1440.
 **Toolchain / UI:** Rust 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`); `gpui = "=0.3.0"`
-e `gpui_platform = "=0.3.0"` oficiais (árvore conferida com `cargo tree`: sem `gpui-pre`,
-`gpui-component` nem forks); `fxc.exe` do Windows SDK 10.0.26100.0 localizado por
-`scripts/build.ps1` (não está no `PATH`; o script exporta `GPUI_FXC_PATH`).
+e `gpui_platform = "=0.3.0"` oficiais.
 
 ## Comando
 
@@ -22,133 +21,187 @@ powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds 20 -O
 
 O script inicia `monitor-de-barra.exe --hidden`, mede o núcleo por 20 s (amostras a cada
 500 ms), abre e fecha o painel 5 vezes pela segunda instância e mantém a primeira abertura
-aberta por 5 s para medir memória e CPU ociosas do painel. A abertura vai do início da
-segunda instância até a janela do painel ficar visível (amostragem de 5 ms); o fechamento
-vai do `WM_CLOSE` até o processo `monitor-de-barra-ui.exe` desaparecer. `*_private_mb_*`
-usa `PrivateMemorySize64` (bytes privados/commit privado); `*_working_set_mb_*` usa
-`WorkingSet64`; a CPU é `TotalProcessorTime` dividido pelo tempo decorrido (fração de um
-núcleo), com amostras novas de `Get-Process` a cada leitura. Os campos `*_peak` e
-`ui_cpu_percent_open_idle_60hz` foram acrescentados na Tarefa 14; os demais nomes são os
-mesmos desde a Tarefa 2.
+aberta por 5 s para medir memória e CPU ociosas do painel. `*_private_mb_*` usa
+`PrivateMemorySize64`; `*_working_set_mb_*` usa `WorkingSet64`; a CPU é
+`TotalProcessorTime` dividido pelo tempo decorrido (fração de um núcleo).
 
 ## Execuções finais (28/12/2026)
 
-| Métrica | **A — dados reais** (04:29:38, config temporária) | **B — modo fake** (04:30:15, config temporária) |
+| Métrica | **A — dados reais** (`captured_at` 04:58:15, config temporária) | **B — modo fake** (`captured_at` 04:58:53, config temporária) |
 |---|---:|---:|
-| `core_private_mb_idle` (média / pico) | 63,909 / 76,508 MB | 62,347 / 72,516 MB |
-| `core_working_set_mb_idle` (média / pico) | 57,408 / 62,824 MB | 56,746 / 61,453 MB |
-| `core_cpu_percent_idle` | **1,0735%** | **1,0815%** |
+| `core_private_mb_idle` (média / pico) | 8,251 / 8,289 MB | 8,073 / 8,105 MB |
+| `core_working_set_mb_idle` (média / pico) | 32,461 / 32,523 MB | 31,376 / 31,398 MB |
+| `core_cpu_percent_idle` | **0,7717%** | **0,7713%** |
 | `ui_processes_idle` | 0 | 0 |
-| `panel_open_ms` (5 aberturas) | 314,8; 326,6; 344,3; 307,7; 297,2 | 314,0; 313,2; 312,5; 298,2; 310,4 |
-| `panel_open_p95_ms` | 344,3 ms | 314,0 ms |
-| `ui_private_mb_open` (média / pico) | 75,635 / 75,730 MB | 76,137 / 76,301 MB |
-| `ui_working_set_mb_open` (média / pico) | 59,034 / 59,074 MB | 59,070 / 59,195 MB |
-| `ui_cpu_percent_open_idle` (180 Hz) | 0,6063% | 0,9146% |
-| `ui_cpu_percent_open_idle_60hz` (normalizado) | 0,2021% | 0,3049% |
-| `panel_close_ms_max` | 61,3 ms | 87,6 ms |
+| `panel_open_ms` (5 aberturas) | 297,7; 312,9; 330,1; 282,3; 298,6 | 331,2; 324,9; 314,3; 328,8; 327,1 |
+| `panel_open_p95_ms` | 330,1 ms | 331,2 ms |
+| `ui_private_mb_open` (média / pico) | 75,368 / 75,648 MB | 76,022 / 76,211 MB |
+| `ui_working_set_mb_open` (média / pico) | 57,217 / 57,473 MB | 58,955 / 59,105 MB |
+| `ui_cpu_percent_open_idle` (180 Hz) | 1,5251% | 0,6057% |
+| `ui_cpu_percent_open_idle_60hz` (normalizado) | 0,5084% | 0,2019% |
+| `panel_close_ms_max` | 74,5 ms | 89,9 ms |
 | `ui_processes_after_close` | 0 | 0 |
-| `core_private_mb_after_close` | 60,555 MB | 59,629 MB |
+| `core_private_mb_after_close` | 8,312 MB | 8,031 MB |
 | `monitor_refresh_hz` | 180 | 180 |
 
-Execução extra de confirmação (fake, 12 s, 3 aberturas, 04:28:30): núcleo 64,763 MB
-privados (pico 73,914), 58,477 MB WS (pico 62,637), CPU 0,753%; abertura p95 313,7 ms;
-painel 76,026 MB privados / 58,922 MB WS, CPU 0% (abaixo da granularidade de 15,6 ms em
-5 s); fechamento máximo 73,5 ms; 0 painéis após fechar; núcleo 59,82 MB após fechar.
-Os valores de memória e CPU do núcleo se repetem entre execuções e modos (62–65 MB
-privados, 57–58 MB WS, 0,75–1,08% de CPU).
+Execução extra de confirmação após as duas correções (real, 20 s, 5 aberturas, `captured_at`
+04:54:15, antes do comentário/format final): núcleo 8,459 MB privados (pico 8,543), 32,972
+MB WS (pico 33,043), CPU 0,5408%; painel 75,858 MB privados / 57,242 MB WS, CPU 0,4084%
+normalizado a 60 Hz; abertura p95 325,8 ms; fechamento máximo 74,6 ms; núcleo 8,52 MB após
+fechar. O núcleo fica na faixa de 8,07–8,46 MB privados, 31,4–33,0 MB de working set e
+0,54–0,77% de um núcleo.
 
 ## Comparação com os orçamentos revisados
 
 | Critério (Global Constraints / seção 9 do design) | Orçamento | Medido (A / B) | Veredito |
 |---|---|---|---|
-| Núcleo em repouso, privados | ≤ 8 MB | 63,9 / 62,3 MB (picos 76,5 / 72,5) | **FAIL** (~7,8–8,0× o teto) |
-| Núcleo em repouso, working set | ≤ 25 MB | 57,4 / 56,7 MB | **FAIL** (~2,3× o teto) |
-| Núcleo em repouso, CPU | ≤ 0,1% de um núcleo | 1,0735% / 1,0815% | **FAIL** (~10× o teto) |
+| Núcleo em repouso, privados | ≤ 8 MB | 8,25 / 8,07 MB (picos 8,29 / 8,11) | **FAIL leve** (0,07–0,25 MB acima) |
+| Núcleo em repouso, working set | ≤ 25 MB | 32,46 / 31,38 MB | **FAIL** (~1,3× o teto) |
+| Núcleo em repouso, CPU | ≤ 0,1% de um núcleo | 0,7717% / 0,7713% (0,5408% na execução extra) | **FAIL** (~5,4–7,7× o teto) |
 | Nenhum painel em repouso | `ui_processes_idle = 0` | 0 / 0 | PASS |
-| Abertura do painel (p95) | ≤ 600 ms | 344,3 / 314,0 ms | PASS |
-| Painel aberto, privados | ≤ 70 MB (alvo 65 MB) | 75,6 / 76,1 MB | **FAIL** (acima do teto em 5,6–6,1 MB) |
-| Painel aberto, working set | ≤ 60 MB | 59,0 / 59,1 MB | PASS (margem de ~0,9 MB) |
-| Painel ocioso, CPU em 60 Hz | ≤ 2% de um núcleo | 0,20% / 0,30% normalizado (0,61% / 0,91% a 180 Hz) | PASS |
-| Fechar o painel | ≤ 3000 ms | 61,3 / 87,6 ms | PASS |
+| Abertura do painel (p95) | ≤ 600 ms | 330,1 / 331,2 ms | PASS |
+| Painel aberto, privados | ≤ 70 MB (alvo 65 MB) | 75,4 / 76,0 MB | **FAIL** (decisão do teto pendente com o controlador) |
+| Painel aberto, working set | ≤ 60 MB | 57,2 / 59,0 MB | PASS |
+| Painel ocioso, CPU em 60 Hz | ≤ 2% de um núcleo | 0,51% / 0,20% normalizado (1,53% / 0,61% a 180 Hz) | PASS |
+| Fechar o painel | ≤ 3000 ms | 74,5 / 89,9 ms | PASS |
 | Painéis após fechar | `ui_processes_after_close = 0` | 0 / 0 | PASS |
-| Núcleo após fechar o painel | ≤ 8 MB privados | 60,6 / 59,6 MB | **FAIL** (mesmo desvio do núcleo; −3,4 a −2,7 MB vs. média ociosa) |
+| Núcleo após fechar o painel | ≤ 8 MB privados | 8,31 / 8,03 MB | **FAIL leve** (mesmo patamar do núcleo) |
 
-## Desvios medidos e evidências
+O painel não foi alterado nesta correção. Os 75,4–76,0 MB privados continuam acima do teto
+revisado de 70 MB; o working set (57,2–59,0 MB) e a CPU ociosa a 60 Hz (0,20–0,51%) passam.
+O teto do painel não foi mudado aqui: a decisão entre manter o teto, revisá-lo ou trocar o
+painel por Win32 nativo continua com o controlador/usuário.
 
-O código desta entrega (Tarefa 14) é só documentação e scripts; os desvios abaixo vêm de
-tarefas anteriores (Tarefas 8–12) e foram medidos, não corrigidos aqui, conforme a regra
-de não alterar código de produção fora do escopo.
+## Causas e correção aplicada
 
-### Núcleo: memória e CPU acima do orçamento
+### Núcleo: D2D de hardware carregava o driver da GPU
 
-- **Linha de base (Tarefa 2, commit `3b711e5`):** o mesmo processo principal, antes de
-  existirem o worker UIA, a faixa D2D e os ícones de bandeja, media 1,52–1,56 MB privados,
-  10,19–10,39 MB de working set e 0% de CPU em 20 s (`docs/PERF.md` da época). O orçamento
-  de ≤ 8 MB / ≤ 25 MB / ≤ 0,1% foi definido sobre essa linha de base.
-- **Estado atual:** 62,3–64,8 MB privados (picos de 72,5–76,5 MB durante o boot),
-  56,7–58,5 MB de working set e 0,75–1,08% de um núcleo em repouso, sem painel aberto.
-- **Módulos carregados no núcleo (consulta a `Process.Modules` com o app `--hidden`):**
-  `uiautomationcore.dll` (4,12 MB de imagem), `UiaManager.dll` (0,86 MB), `OLEACC.dll`
-  (0,46 MB), `d2d1.dll` (6,46 MB), `dwrite.dll` (2,42 MB), `d3d11.dll` (2,37 MB),
-  `dxgi.dll` (1,26 MB), `combase.dll` (3,64 MB) e `winhttp.dll` (1,14 MB), entre outros.
-  Nenhum desses módulos de UIA/D2D/D3D fazia parte do núcleo da Tarefa 2.
-- **CPU:** o worker UIA executa um snapshot a cada 2 s (10 em 20 s). A Tarefa 8 mediu
-  68,6 ms no snapshot ao vivo e a Tarefa 14 mediu 78,9 ms no teste `probe_live`; 10
-  snapshots custam ~0,2–0,8 s de CPU em 20 s, ou seja, ~1% de um núcleo, mais o custo do
-  restante do loop de mensagens. Em 10 s de observação manual com o app em fake, o delta
-  de `TotalProcessorTime` foi 156,2 ms (1,562% de um núcleo).
-- **Consequência:** os três critérios de repouso do processo principal (memória privada,
-  working set e CPU) não são atendidos. O smoke e o `measure-perf` confirmam que não há
-  vazamento por abertura/fechamento do painel (o núcleo volta ao mesmo patamar), mas o
-  patamar em si está acima do orçamento.
+O `ID2D1DCRenderTarget` da faixa (`render/d2d.rs`) e dos ícones da bandeja
+(`render/tray_icon.rs`) usava `D2D1_RENDER_TARGET_TYPE_DEFAULT`. Em um render target de DC
+esse tipo escolhe D3D11 de hardware e carrega `d3d11.dll`, `dxgi.dll` e o driver da GPU
+(`nvwgf2umx.dll`, 88,87 MB de imagem no caso da RTX 5070). Era a maior parte dos 62–65 MB
+privados do núcleo.
 
-### Painel: privados acima do teto revisado de 70 MB
+A correção troca apenas o tipo para `D2D1_RENDER_TARGET_TYPE_SOFTWARE` nos dois arquivos.
+Os 29 testes de render (pixel, temas, hover, dica, ícones da bandeja e HICON) passam antes
+e depois, e a faixa desenhada no `strip_demo` foi conferida por captura de tela e por
+`inspect-taskbar.ps1`.
 
-- **Linha de base (spike da Tarefa 2, painel stub):** 66,17–66,23 MB privados, 54,3–54,9
-  MB de working set, 443 ms p95 e 0,61–2,12% de CPU a 180 Hz. O spike mínimo do GPUI
-  0.3.0 oficial + D3D11 sem texto, pipe ou IPC ficou em 63,6–69,9 MB privados, e por isso
-  o teto foi revisto de 60 MB para 70 MB (alvo 65 MB), mantendo ≤ 60 MB de working set.
-- **Painel completo:** 75,6–76,1 MB privados (pico 76,3 MB), estáveis durante os 5 s de
-  ociosidade e entre as 5 aberturas, ou seja ~9,5–9,9 MB acima do stub. O working set
-  ficou em 59,0–59,1 MB, dentro do teto de 60 MB por pouco menos de 1 MB. A CPU ociosa
-  normalizada para 60 Hz ficou em 0,20–0,30%, bem abaixo de 2%.
-- **Atribuição provável:** o painel completo acrescenta widgets próprios, layout de texto
-  e fontes, os 20 SVGs embutidos, três abas e o cliente do pipe sobre o mesmo piso do
-  GPUI/D3D11. Não foi feita alteração de código nem fork do GPUI nesta tarefa.
+Evidência em release:
 
-### Situação e decisão necessária
+- **Antes (Tarefa 14, tipo DEFAULT):** núcleo 62,3–64,8 MB privados (picos 72,5–76,5),
+  56,7–58,5 MB WS, com `nvwgf2umx.dll` carregado; sonda isolada
+  `StripRender::new()+measure()+render()` = 55,35 MB privados / 47,74 MB WS.
+- **Depois (tipo SOFTWARE):** o processo completo não carrega mais `nvwgf2umx.dll`; carrega
+  `d2d1.dll`, `dwrite.dll`, `d3d11.dll`, `dxgi.dll` e `D3D10Warp.dll` (rasterizador por
+  software). Sondas isoladas em release:
+  - executável base: 1,203 MB privados / 7,355 MB WS;
+  - `StripRender::new()`: 1,418 MB / 9,082 MB WS;
+  - `StripRender::new()+measure()+render()`: 3,238 MB / 15,406 MB WS;
+  - worker de probe UIA isolado (`spawn_probe`): 2,352 MB / 16,645 MB WS.
+- **Processo completo:** 8,07–8,46 MB privados, 31,4–33,0 MB WS. Módulos carregados no
+  núcleo `--hidden` (fake, após 4 s): `windows.storage.dll` (9,19 MB de imagem),
+  `shell32.dll` (8,18), `d2d1.dll` (6,78), `D3D10Warp.dll` (5,97), `uiautomationcore.dll`
+  (4,33), `KERNELBASE.dll` (4,22), `combase.dll` (3,82), `ntdll.dll` (2,54), `dwrite.dll`
+  (2,54), `d3d11.dll` (2,49), `monitor-de-barra.exe` (2,27) e outros menores. Nenhum
+  `nvwgf2umx.dll`.
 
-- **Painel:** o teto revisado de 70 MB privados foi ultrapassado (76 MB). Pelas Global
-  Constraints, uma mudança que fura o orçamento revisado exige parar e pedir decisão ao
-  usuário entre painel Win32 nativo ou outro caminho, sem fork do GPUI. A Tarefa 14
-  registra o desvio; a decisão fica com o usuário/controlador.
-- **Núcleo:** os orçamentos de memória e CPU do processo principal também não são
-  atendidos com o worker UIA e o render D2D no mesmo processo. Opções para avaliação
-  futura: mover o probe UIA para um processo auxiliar, reduzir o custo/frequência do
-  probe, ou revisar os orçamentos do núcleo com o usuário. Nada disso foi decidido aqui.
+O ganho de memória privada do núcleo foi de ~62–65 MB para ~8,1–8,5 MB; o working set caiu
+de ~57–58 MB para ~31–33 MB. O que resta acima dos tetos de 8 MB privados e 25 MB de WS é
+o piso combinado de D2D/DWrite/WARP (~3,2 MB privados na sonda de render), UIA
+(~2,4 MB na sonda do probe) e o restante do processo Win32/bandeja/backend; boa parte do
+working set são páginas compartilhadas de DLLs do sistema (`shell32`, `windows.storage`,
+`uiautomationcore`, `D3D10Warp`).
 
-## Histórico resumido do spike (Tarefa 2, commit `3b711e5`)
+### Núcleo: CPU do probe UIA
 
-- Build de 28/12/2026, Windows 11 build 26300, Ryzen 7 5700X, RTX 5070, 2560×1440 a
-  180 Hz, Rust 1.101.0, release.
-- Resultado representativo (00:05:01): núcleo 1,54 MB privados / 10,38 MB WS / 0% CPU;
-  `ui_processes_idle = 0`; abertura p95 442,8 ms; painel 66,225 MB privados / 54,862 MB WS;
-  CPU 0,6136% a 180 Hz; fechamento máximo 69,4 ms; 0 painéis após fechar; 1,504 MB após
-  fechar. Em cinco execuções: p95 de abertura 298–443 ms, privados do painel 66,17–66,23 MB.
-- O gate original de 60 MB privados falhou (66,2 MB); a decisão registrada em `progress.md`
-  e no plano foi aceitar o piso do GPUI 0.3.0 oficial e revisar o orçamento para ≤ 70 MB
-  privados (alvo 65 MB), mantendo ≤ 60 MB de working set, com CPU avaliada a 60 Hz e taxa
-  nativa registrada.
-- O `rust-toolchain.toml` foi fixado em 1.101.0 porque `gpui-macros` 0.3.0 usa
-  `str::trim_prefix`. O `fxc.exe` não está no `PATH` desta máquina; está em
-  `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe` e o
-  `scripts/build.ps1` o localiza e define `GPUI_FXC_PATH`.
+O worker UIA agora usa `IUIAutomation::CreateCacheRequest()` com
+`UIA_NamePropertyId`, `UIA_ClassNamePropertyId`, `UIA_AutomationIdPropertyId`,
+`UIA_BoundingRectanglePropertyId`, `UIA_ControlTypePropertyId` e
+`UIA_IsOffscreenPropertyId`, modo `AutomationElementMode_None`, e
+`root.FindAllBuildCache(TreeScope_Descendants, &condition, &cache)`. As leituras no laço
+passam a ser `CachedBoundingRectangle`, `CachedIsOffscreen`, `CachedName`,
+`CachedClassName`, `CachedAutomationId` e `CachedControlType`, com os mesmos fallbacks de
+antes (retângulo ausente ignora o elemento; falha em `IsOffscreen` conta como visível;
+falha em texto vira string vazia; falha em `ControlType` vira 0). A classificação e o
+contrato do snapshot não mudaram.
+
+- **Antes:** probe isolado em release (10 snapshots em 20 s, cadência de 2 s):
+  0,1562 s de CPU / 20,007 s = **0,7810%** de um núcleo; `probe_live` em debug: primeiro
+  snapshot em 62,48 ms; perfil de uma chamada: 41,6 ms de parede e 12,5–13,5 ms de CPU.
+- **Depois:** mesmo harness: 0,0938 s de CPU / 20,007 s = **0,4686%**; `probe_live`:
+  primeiro snapshot em 49,92 ms; perfil de uma chamada: 27–34 ms de parede e 7,5–9,4 ms
+  de CPU. O snapshot ao vivo é idêntico ao de antes:
+  `taskbar=65874 orientation=HorizontalBottom bar=(0,0..2560,48) tray_left=2206
+  buttons_right=1611`, 15 intervalos ocupados de `(950,995)` a `(1567,1611)`.
+- **Onde a CPU vai (medição por thread, 20 s, fake):** thread do probe 125,0 ms (0,625%
+  de um núcleo; ~12,5 ms por snapshot), thread principal 15,6 ms (0,078%, um tick de
+  15,625 ms de timers/laço de mensagens); total 140,6 ms em 20 s = 0,703% (o
+  `measure-perf` marcou 0,771% na mesma janela). Dentro de cada snapshot, o perfil mostra:
+  `ElementFromHandle` 2–3 ms de parede (~0 de CPU), `CreateTrueCondition` ~0,
+  `FindAllBuildCache` 27–34 ms de parede e 7,5–9,4 ms de CPU, e o laço de leitura das
+  propriedades em cache 0,12–0,28 ms de parede (~0 de CPU). O custo está na construção
+  dos elementos UIA em cache para os 33 descendentes da barra dentro do
+  `FindAllBuildCache`, não nas leituras de propriedade.
+
+Opções avaliadas com dados (nenhuma implementada nesta correção):
+
+- **Condição UIA mais restrita** (só botões + marcadores de bandeja): na amostra ao vivo
+  são 26 elementos relevantes de 33; a economia projetada fica em ~15–20% do custo do
+  `FindAllBuildCache` (ainda ~6–7,5 ms de CPU por snapshot, ~0,3% na cadência de 2 s).
+- **`BuildUpdatedCache` em elementos retidos** (modo `Full`, que é o único que suporta
+  atualização; elementos em modo `None` falharam em 33/33): 33 elementos = 5,8–7,3 ms de
+  parede e 3,6–4,1 ms de CPU por atualização; 26 relevantes = 5,83 ms de parede e 2,34 ms
+  de CPU. Na cadência de 2 s isso ainda dá ~0,12–0,20% só na atualização, e exigiria
+  tratar eventos de estrutura e atualizações completas periódicas.
+- **Reduzir a cadência:** com o probe atual, 5 s dá ~0,19% e 10 s ~0,09–0,10%; a idade
+  máxima do snapshot no host (`SNAPSHOT_MAX_AGE_MS`) é 4 s, então 5 s/10 s exigiria mudar
+  a validade e a histerese (o fallback já roda a cada 5 s e não é usado com a faixa
+  visível).
+- **Mover o probe para outro processo:** tiraria a CPU e a memória UIA do processo
+  principal, mas cria mais um processo e exige decisão de plano (medir memória/CPU dele
+  também).
+- **Orçamento:** mesmo com um probe de custo zero, a thread principal já consome cerca de
+  um tick de 15,625 ms em 20 s (~0,078%) com timers e mensagens. Com a cadência de 2 s e
+  o mesmo comportamento de snapshot, 0,1% de um núcleo (20 ms em 20 s) não é atingível
+  com UIA no mesmo processo.
+
+Proposta mínima para decisão do controlador: manter a cadência de 2 s/5 s e o snapshot
+como estão e revisar o orçamento de CPU do núcleo para ≤ 0,8% (medido 0,54–0,77%), ou, se
+0,1% for obrigatório, autorizar o probe em processo separado (ou aceitar cadência maior
+com mudança explícita da validade de 4 s). O teto de memória do núcleo (≤ 8 MB privados /
+≤ 25 MB WS) também precisa de decisão: os valores atuais ficam ~0,1–0,5 MB acima em
+privados e ~6–7 MB acima em WS por causa de D2D/WARP + UIA; uma reescrita GDI da faixa e
+da bandeja removeria D2D/WARP, mas não o custo de memória do UIA.
+
+## Painel GPUI (inalterado)
+
+- 75,4–76,0 MB privados (pico 76,2 MB), 57,2–59,0 MB de working set, 0,20–0,51% de CPU
+  normalizada a 60 Hz (0,61–1,53% a 180 Hz), abertura p95 330–331 ms, fechamento máximo
+  75–90 ms, zero painéis após fechar.
+- O teto revisado de 70 MB privados continua ultrapassado; pelas Global Constraints, a
+  decisão entre manter o teto, revisá-lo ou trocar o painel por Win32 nativo fica com o
+  usuário/controlador. Nenhum código do painel foi alterado.
+
+## Histórico resumido
+
+- **Tarefa 14 (antes da correção, commit `a3bf62c`):** núcleo 63,9 / 62,3 MB privados
+  (picos 76,5 / 72,5), 57,4 / 56,7 MB WS, 1,07 / 1,08% de CPU; painel 75,6 / 76,1 MB
+  privados, 59,0 / 59,1 MB WS, 0,20 / 0,30% de CPU a 60 Hz; abertura p95 344,3 / 314,0 ms;
+  fechamento 61,3 / 87,6 ms. O `D2D1_RENDER_TARGET_TYPE_DEFAULT` carregava o driver D3D11
+  de hardware e o probe lia propriedades UIA sem cache.
+- **Tarefa 2 (spike, commit `3b711e5`):** núcleo 1,52–1,56 MB privados, 10,2–10,4 MB WS,
+  0% de CPU; painel stub 66,2 MB privados; o piso do GPUI 0.3.0 oficial (63,6–69,9 MB)
+  levou ao teto revisado de 70 MB.
 
 ## Veredito
 
-**FAIL nos orçamentos de consumo.** Passam: ausência de painel em repouso, abertura p95,
-working set do painel, CPU ociosa do painel em 60 Hz, tempo de fechamento, zero painéis
-após fechar. Falham: memória privada e working set do núcleo em repouso, CPU do núcleo em
-repouso, privados do painel (76 MB contra teto de 70 MB) e, por consequência, a memória
-privada do núcleo após fechar o painel. Os números acima são medições reais de 28/12/2026
-e não foram ajustados.
+**FAIL parcial nos orçamentos de consumo.** A correção resolveu a regressão de memória
+do D2D de hardware (núcleo de ~63 MB para ~8 MB privados) e cortou a CPU do probe de
+~0,78% para ~0,47% isolado (~0,54–0,77% no processo), mas o núcleo ainda fica um pouco
+acima de 8 MB privados, acima de 25 MB de working set e acima de 0,1% de CPU com a
+cadência de 2 s. Passam: ausência de painel em repouso, abertura p95, working set do
+painel, CPU ociosa do painel em 60 Hz, tempo de fechamento e zero painéis após fechar.
+Falham: working set e CPU do núcleo, privados do núcleo por margem pequena, privados do
+painel (76 MB contra teto de 70 MB, decisão pendente) e, por consequência, privados do
+núcleo após fechar. Os números são medições reais de 28/12/2026 e não foram ajustados.

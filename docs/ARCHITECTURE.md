@@ -54,8 +54,8 @@ Threads e responsabilidades:
 
 - **Controle (`monitor-de-barra` thread principal):** janela oculta `MonitorDeBarra.Control`
   (título “Monitor de Barra”), laço de mensagens, `Tray` (`Shell_NotifyIconW` com IDs
-  estáveis 1..5, ícones numéricos/único desenhados por D2D, menus nativos com
-  `TrackPopupMenuEx`). Recebe `ControlMsg::Snapshot` do coordenador, reconcilia o plano de
+  estáveis 1..5, ícones numéricos/único desenhados por D2D com render target DC em modo
+  software, menus nativos com `TrackPopupMenuEx`). Recebe `ControlMsg::Snapshot` do coordenador, reconcilia o plano de
   ícones e trata `WM_CLOSE`/`TaskbarCreated`. O menu modal é isolado (`modal_depth`/
   `pending_close`) para não destruir a janela durante o laço modal.
 - **Coordenador (`monitor-backend`):** dono de `Config`, leituras, visão de clima, estado
@@ -74,10 +74,12 @@ Threads e responsabilidades:
 - **Barra (`monitor-taskbar-host`):** janela oculta `MonitorDeBarra.Host`, timer de 1 s,
   janela filha em camadas `MonitorDeBarra.Strip` criada diretamente com pai
   `Shell_TrayWnd` (`WS_CHILD | WS_CLIPSIBLINGS`, `WS_EX_LAYERED | WS_EX_NOACTIVATE`) e dica
-  `MonitorDeBarra.Tip`. Renderiza com Direct2D/DirectWrite (DIB 32 bpp BGRA pré-multiplicado
-  + `UpdateLayeredWindow`) e redesenha só quando o modelo, o tema, a colocação ou o hover
-  mudam. Confere a cada segundo `Shell_TrayWnd`, `IsWindow(strip)` e `GetParent`; recria a
-  faixa e limpa órfãs em `TaskbarCreated`/troca de barra. Lê o tema claro/escuro da barra
+  `MonitorDeBarra.Tip`. Renderiza com Direct2D/DirectWrite em render targets DC com tipo
+  `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (WARP) — o mesmo vale para os ícones da bandeja — para
+  não carregar o driver D3D11 da GPU no processo principal; usa DIB 32 bpp BGRA
+  pré-multiplicado + `UpdateLayeredWindow` e redesenha só quando o modelo, o tema, a
+  colocação ou o hover mudam. Confere a cada segundo `Shell_TrayWnd`, `IsWindow(strip)` e
+  `GetParent`; recria a faixa e limpa órfãs em `TaskbarCreated`/troca de barra. Lê o tema claro/escuro da barra
   em `HKCU\...\Themes\Personalize\SystemUsesLightTheme`. Em `WM_POWERBROADCAST` de retomada
   emite `TaskbarEvent::Resumed` e acorda o probe. Nunca chama UIA, rede, driver, disco ou
   `SendMessage` para janelas do Explorer.
@@ -85,6 +87,9 @@ Threads e responsabilidades:
   e `IUIAutomation`; localiza `Shell_TrayWnd` com `TrayNotifyWnd`, mede a barra, a borda da
   bandeja (`tray_left`), a borda direita dos botões (`buttons_right`) e os blocos ocupados
   (botões, widgets e janelas filhas desconhecidas com menos da metade da largura da barra).
+  Lê os elementos com `CreateCacheRequest` + `FindAllBuildCache` (propriedades Nome, Classe,
+  AutomationId, Retângulo, ControlType e IsOffscreen em cache, modo
+  `AutomationElementMode_None`) para evitar leituras cross-process por elemento.
   Publica snapshots por callback que só acorda a barra via canal + `PostMessageW`. Intervalo
   de 2 s com faixa ativa e 5 s em fallback; snapshots com mais de 4 s são ignorados.
 - **Controlador do painel (`panel-controller`, `panel-handshake`, `panel-pipe-reader`,

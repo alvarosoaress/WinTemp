@@ -15,7 +15,7 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 | Rust | 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`), fixado em `rust-toolchain.toml` |
 | Windows SDK | 10.0.26100.0; `fxc.exe` fora do `PATH`, em `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe` |
 | Painel | `gpui` e `gpui_platform` 0.3.0 oficiais (`=0.3.0`) |
-| Build validada | v0.1.0, código de produção em `9807565` + scripts/docs da Tarefa 14 |
+| Build validada | v0.1.0, código de produção em `a3bf62c` + correção de desempenho (D2D software + UIA em cache) + docs |
 
 ## Validação final (Tarefa 14, 28/12/2026)
 
@@ -23,12 +23,12 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 
 | Comando | Resultado |
 |---|---|
-| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.270.720 B, `monitor-de-barra-ui.exe` 15.203.328 B, `monitor-cputemp.exe` 233.984 B |
+| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.273.280 B, `monitor-de-barra-ui.exe` 15.203.328 B, `monitor-cputemp.exe` 233.984 B |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0, sem avisos) |
-| `cargo test --workspace` | **357 passaram, 4 ignorados, 0 falharam**: `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 6; `monitor-cputemp` 16; `monitor-de-barra` lib 200; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 18; bin 0; doc-tests 0 |
+| `cargo test --workspace` | **357 passaram, 4 ignorados, 0 falharam** (mesma contagem após a correção de desempenho): `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 6; `monitor-cputemp` 16; `monitor-de-barra` lib 200; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 18; bin 0; doc-tests 0 |
 | `cargo tree -p monitor-de-barra-ui -e normal \| Select-String "gpui\|gpui_platform\|gpui-pre\|gpui-component"` | Somente `gpui v0.3.0`, `gpui-macros v0.3.0`, `gpui_platform v0.3.0`, `gpui_platform_windows v0.3.0`, `gpui_renderer_d3d11 v0.3.0`, `gpui_scheduler v0.3.0`, `gpui_shared_string v0.3.0`, `gpui_sum_tree v0.3.0`, `gpui_util v0.3.0`, `gpui_http_client v0.3.0`, `gpui_refineable`/`gpui_derive_refineable v0.3.0`; nenhum `gpui-pre` ou `gpui-component` |
-| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` com 20 entradas; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5) |
+| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis e docs, 20 entradas; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais no relatório da correção de desempenho (fora do zip, para o hash não ficar autorreferente) |
 | `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1` | **PASS** (20/20 checks; ver abaixo) |
 
 O `cargo tree -p monitor-de-barra-ui --depth 1 -e normal` confirmou apenas dependências
@@ -36,8 +36,8 @@ diretas esperadas: `async-channel 2.5.0`, `gpui 0.3.0`, `gpui_platform 0.3.0`,
 `monitor-core`, `raw-window-handle 0.6.2`, `serde_json 1.0.157`, `unicode-segmentation
 1.14.0`, `windows 0.101.0`. O processo principal não tem `gpui` na árvore.
 
-Conteúdo do zip (listado pelo `package.ps1`; o hash SHA-256 final está no relatório da
-Tarefa 14):
+Conteúdo do zip (listado pelo `package.ps1`; tamanho e hash SHA-256 finais estão no
+relatório da correção de desempenho):
 
 ```text
 docs/PRIVACY.md                  docs/screenshots/climate.png
@@ -57,49 +57,73 @@ README.md                        THIRD-PARTY-NOTICES.md
 Modo fake (`MONITOR_DE_BARRA_FAKE=1`), pasta de configuração temporária removida ao fim,
 nenhum UAC/winget/SCM/registro real/Explorer. Resultado: **PASS, 20/20 checks**.
 
-- Início `--hidden`: janela de controle encontrada; núcleo vivo (privados ~73,7 MB no
-  boot, patamar que baixa para ~58,7 MB).
+- Início `--hidden`: janela de controle encontrada; núcleo vivo (privados ~9,9 MB no
+  boot, patamar que baixa para ~8,3 MB).
 - `inspect-taskbar.ps1`: exit 0, `found=true`, `visible=true`, `parent_ok=true`,
   `rect=1970,1400..2204,1432`, `tray_rect` em 2206, `buttons_right=1611`,
   `overlaps_batteryhub=false`; a faixa está 2 px à esquerda da bandeja e não cruza botões.
 - `monitor-de-barra-ui.exe` em repouso: 0 processos.
 - Abertura pela segunda instância: 1 painel com janela visível; fechamento via
-  `CloseMainWindow`/`WM_CLOSE`: UI sumiu em 755,8 ms (limite 3 s), 0 UI remanescente,
-  núcleo vivo, privados do núcleo 58,695 MB antes → 58,734 MB depois (delta +0,04 MB).
+  `CloseMainWindow`/`WM_CLOSE`: UI sumiu em 792,4 ms (limite 3 s), 0 UI remanescente,
+  núcleo vivo, privados do núcleo 9,285 MB antes → 8,262 MB depois (delta −1,02 MB).
 - Matar o principal com o painel aberto (`Stop-Process -Force`): UI sumiu em 30,3 ms
   (job object), 0 órfãos de UI ou núcleo.
 - Reinício `--hidden`, nova abertura do painel e fechamento graciosamente com `WM_CLOSE`
-  na janela de controle: núcleo saiu em 102,9 ms, UI sumiu em 0,3 ms, 0 processos
+  na janela de controle: núcleo saiu em 60,7 ms, UI sumiu em 0,3 ms, 0 processos
   remanescentes.
 - O smoke verifica que o núcleo volta ao mesmo patamar depois de fechar o painel
   (delta ≤ 2 MB). Os valores absolutos de memória/CPU estão acima dos orçamentos e são
   tratados em `docs/PERF.md`; o smoke não os esconde nem os usa para aprovar desempenho.
 
-### Desempenho final (`scripts/measure-perf.ps1`)
+### Desempenho final (`scripts/measure-perf.ps1`, pós-correção)
 
 Execuções de 20 s com 5 aberturas, uma com dados reais e config temporária
-(`-ConfigDir`, 04:29:38) e uma em modo fake (`-Fake -ConfigDir`, 04:30:15). Números
-completos, comparação com os orçamentos e evidências em `docs/PERF.md`.
+(`-ConfigDir`, `captured_at` 04:58:15) e uma em modo fake (`-Fake -ConfigDir`,
+`captured_at` 04:58:53). Números completos, comparação com os orçamentos e evidências em
+`docs/PERF.md`.
 
 | Critério | Orçamento | Real | Fake | Veredito |
 |---|---:|---:|---:|---|
-| Núcleo ocioso, privados (média) | ≤ 8 MB | 63,9 MB (pico 76,5) | 62,3 MB (pico 72,5) | **FAIL** |
-| Núcleo ocioso, working set (média) | ≤ 25 MB | 57,4 MB | 56,7 MB | **FAIL** |
-| Núcleo ocioso, CPU | ≤ 0,1% | 1,0735% | 1,0815% | **FAIL** |
+| Núcleo ocioso, privados (média) | ≤ 8 MB | 8,25 MB (pico 8,29) | 8,07 MB (pico 8,11) | **FAIL leve** |
+| Núcleo ocioso, working set (média) | ≤ 25 MB | 32,46 MB | 31,38 MB | **FAIL** |
+| Núcleo ocioso, CPU | ≤ 0,1% | 0,7717% | 0,7713% | **FAIL** |
 | Painéis em repouso | 0 | 0 | 0 | PASS |
-| Abertura p95 | ≤ 600 ms | 344,3 ms | 314,0 ms | PASS |
-| Painel aberto, privados | ≤ 70 MB (alvo 65) | 75,6 MB (pico 75,7) | 76,1 MB (pico 76,3) | **FAIL** |
-| Painel aberto, working set | ≤ 60 MB | 59,0 MB | 59,1 MB | PASS |
-| Painel ocioso, CPU a 60 Hz | ≤ 2% | 0,20% (0,61% a 180 Hz) | 0,30% (0,91% a 180 Hz) | PASS |
-| Fechar painel (máximo) | ≤ 3000 ms | 61,3 ms | 87,6 ms | PASS |
+| Abertura p95 | ≤ 600 ms | 330,1 ms | 331,2 ms | PASS |
+| Painel aberto, privados | ≤ 70 MB (alvo 65) | 75,37 MB (pico 75,65) | 76,02 MB (pico 76,21) | **FAIL** (decisão pendente) |
+| Painel aberto, working set | ≤ 60 MB | 57,22 MB | 58,96 MB | PASS |
+| Painel ocioso, CPU a 60 Hz | ≤ 2% | 0,51% (1,53% a 180 Hz) | 0,20% (0,61% a 180 Hz) | PASS |
+| Fechar painel (máximo) | ≤ 3000 ms | 74,5 ms | 89,9 ms | PASS |
 | Painéis após fechar | 0 | 0 | 0 | PASS |
-| Núcleo após fechar, privados | ≤ 8 MB | 60,6 MB | 59,6 MB | **FAIL** |
+| Núcleo após fechar, privados | ≤ 8 MB | 8,31 MB | 8,03 MB | **FAIL leve** |
 
-Os desvios são regressões de tarefas anteriores (UIA/D2D no processo principal e painel
-GPUI completo), registrados sem alteração de código de produção nesta entrega. A Execução
-extra de 12 s em fake repetiu os mesmos patamares (núcleo 64,8 MB / 58,5 MB WS / 0,75% CPU;
-painel 76,0 MB privados). A decisão sobre o orçamento do painel (≤ 70 MB) e do núcleo fica
-com o usuário, conforme as Global Constraints.
+Uma execução extra em modo real (20 s, 5 aberturas, `captured_at` 04:54:15) repetiu o
+patamar: núcleo 8,46 MB privados (pico 8,54) / 32,97 MB WS / 0,5408% de CPU; painel 75,86
+MB privados / 57,24 MB WS / 0,41% a 60 Hz; abertura p95 325,8 ms. O painel não foi
+alterado; o teto de 70 MB privados e o orçamento de CPU do núcleo (≤ 0,1% com cadência UIA
+de 2 s) ficam para decisão do usuário/controlador, com dados e opções em `docs/PERF.md`.
+
+### Correção de desempenho (pós-Tarefa 14)
+
+- **D2D software:** `D2D1_RENDER_TARGET_TYPE_DEFAULT` → `D2D1_RENDER_TARGET_TYPE_SOFTWARE`
+  em `crates/app/src/render/d2d.rs` e `crates/app/src/render/tray_icon.rs`. O núcleo não
+  carrega mais `nvwgf2umx.dll`; memória privada caiu de 62–65 MB para 8,07–8,46 MB e o
+  working set de 57–58 MB para 31,4–33,0 MB. Os 29 testes de `render::` passaram antes
+  (1,57 s) e depois (0,17 s) da troca, sem mudança de pixel. `strip_demo` em release:
+  `inspect-taskbar.ps1` saiu 0 com `found/visible/parent_ok=true`,
+  `rect=1970,1400..2204,1432`, `tray_rect=2206..2560`, `buttons_right=1611`,
+  `overlaps_batteryhub=false`; captura de tela conferida à mão mostra a faixa “GPU 45° |
+  CPU 52° | 28°” nítida na barra escura, ao lado da bandeja.
+- **UIA em cache:** `collect_uia_elements` usa `CreateCacheRequest` + `FindAllBuildCache`
+  com as seis propriedades e `AutomationElementMode_None`. O snapshot ao vivo ficou igual
+  (`taskbar=65874 orientation=HorizontalBottom bar=(0,0..2560,48) tray_left=2206
+  buttons_right=1611`, 15 intervalos ocupados); o harness do worker caiu de 0,7810% para
+  0,4686% de um núcleo, o primeiro snapshot de `probe_live` de 62,48 ms para 49,92 ms, e
+  `taskbar_live` passou nos dois testes. A CPU restante está no `FindAllBuildCache`
+  (7,5–9,4 ms de CPU por chamada; ler as propriedades em cache custa ~0,1–0,3 ms) e a
+  thread principal gasta ~15,6 ms em 20 s; ver a análise de opções em `docs/PERF.md`.
+- **Build/package/smoke:** `scripts/build.ps1`, `scripts/package.ps1` e `scripts/smoke.ps1`
+  rodaram de novo em release; smoke 20/20 e zip regerado com os novos executáveis e docs.
+  Tamanho e SHA-256 do zip estão no relatório da correção.
 
 ### Verificações adicionais no build release final
 
@@ -144,17 +168,24 @@ cargo test -p monitor-core --lib gpu_live_probe -- --ignored --nocapture
 
 cargo test -p monitor-de-barra --test probe_live -- --ignored --nocapture
   taskbar=65874 orientation=HorizontalBottom bar=(0,0..2560,48) tray_left=2206 buttons_right=1611
-  occupied=[(950,995)…(1567,1611)] elapsed=78.88ms
+  occupied=[(950,995)…(1567,1611)] elapsed=49.9208ms
   test result: ok. 1 passed; 0 failed
 
 cargo test -p monitor-de-barra --test taskbar_live -- --ignored --nocapture --test-threads=1
   live_close_and_shutdown_during_open_menu_stay_safe: WM_CLOSE com menu aberto encerrou sem travar;
-    Shutdown com menu aberto retornou em 17.769ms
+    Shutdown com menu aberto retornou em 5.6371ms
   live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up:
-    PlacementChanged(Full) em 48.2446ms; TrayOnly -> Hidden em 146.0919ms;
-    TrayOnly liberado -> Full em 10.2512515s
+    PlacementChanged(Full) em 37.2459ms; TrayOnly -> Hidden em 5.6552ms;
+    TrayOnly liberado -> Full em 10.1458949s
   test result: ok. 2 passed; 0 failed
 ```
+
+As duas sondas UIA foram repetidas depois da correção (UIA em cache + D2D software); o
+snapshot impresso é o mesmo de antes (`tray_left=2206`, `buttons_right=1611`, 15 intervalos
+ocupados) e só os tempos mudaram. O histórico anterior à correção era: `probe_live`
+78,88 ms (Tarefa 14) e 68,58 ms (Tarefa 8); `taskbar_live` com Shutdown em 17,769 ms,
+`PlacementChanged(Full)` em 48,2446 ms, `TrayOnly -> Hidden` em 146,0919 ms e volta em
+10,2512515 s.
 
 Histórico relevante das mesmas sondas em tarefas anteriores: a Tarefa 8 mediu o primeiro
 snapshot UIA em 68,58 ms (mesmos `tray_left=2206`, `buttons_right=1611`); a Tarefa 9 mediu
@@ -458,5 +489,5 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 | Reinstalar sobre instalação existente / atualização de versão | **Pendente** | Sem instalador; não testado sobrescrever pasta em uso |
 | Narrador com áudio | **Pendente** | Processo iniciado e árvore UIA/AccessKit inspecionada; sem captura de áudio nesta sessão |
 | `aria-disabled` em controles desabilitados | **Limitação da pilha oficial** | GPUI 0.3.0 não expõe `aria-disabled`; comportamento funcional de desabilitado ok |
-| Orçamentos de memória/CPU | **Desvio medido (FAIL)** | Núcleo e painel acima dos orçamentos; números e evidências em `docs/PERF.md` |
+| Orçamentos de memória/CPU | **Desvio parcial (FAIL)** | Núcleo em 8,07–8,25 MB privados (leve acima de 8), 31,4–32,5 MB WS (acima de 25) e 0,54–0,77% de CPU (acima de 0,1%); painel em 75,4–76,0 MB privados (acima de 70, decisão do controlador/usuário pendente). Números, causas e opções em `docs/PERF.md` |
 | Assinatura de código / SmartScreen | **Não aplicável nesta versão** | Binários sem assinatura; aviso do SmartScreen pode aparecer |

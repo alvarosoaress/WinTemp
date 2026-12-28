@@ -17,7 +17,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    AutomationElementMode_None, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, FindWindowW, GetClassNameW, GetClientRect, GetParent, GetWindowRect,
@@ -584,7 +587,9 @@ fn collect_uia_elements(
 ) -> Option<Vec<RawElement>> {
     let root = unsafe { uia.ElementFromHandle(taskbar) }.ok()?;
     let condition = unsafe { uia.CreateTrueCondition() }.ok()?;
-    let array = unsafe { root.FindAll(TreeScope_Descendants, &condition) }.ok()?;
+    let cache = build_cache_request(uia)?;
+    let array =
+        unsafe { root.FindAllBuildCache(TreeScope_Descendants, &condition, &cache) }.ok()?;
     let len = unsafe { array.Length() }.unwrap_or(0);
     let mut elements = Vec::with_capacity(len.max(0) as usize);
 
@@ -592,23 +597,23 @@ fn collect_uia_elements(
         let Ok(element) = (unsafe { array.GetElement(index) }) else {
             continue;
         };
-        let Ok(rect) = (unsafe { element.CurrentBoundingRectangle() }) else {
+        let Ok(rect) = (unsafe { element.CachedBoundingRectangle() }) else {
             continue;
         };
         let client_rect = screen_rect_to_client(rect, origin);
         if !is_nonempty(client_rect) {
             continue;
         }
-        if let Ok(offscreen) = unsafe { element.CurrentIsOffscreen() }
+        if let Ok(offscreen) = unsafe { element.CachedIsOffscreen() }
             && offscreen.as_bool()
         {
             continue;
         }
 
-        let name = bstr_string(unsafe { element.CurrentName() });
-        let class_name = bstr_string(unsafe { element.CurrentClassName() });
-        let automation_id = bstr_string(unsafe { element.CurrentAutomationId() });
-        let control_type = unsafe { element.CurrentControlType() }
+        let name = bstr_string(unsafe { element.CachedName() });
+        let class_name = bstr_string(unsafe { element.CachedClassName() });
+        let automation_id = bstr_string(unsafe { element.CachedAutomationId() });
+        let control_type = unsafe { element.CachedControlType() }
             .map(|control_type| control_type.0)
             .unwrap_or(0);
 
@@ -622,6 +627,22 @@ fn collect_uia_elements(
     }
 
     Some(elements)
+}
+
+fn build_cache_request(uia: &IUIAutomation) -> Option<IUIAutomationCacheRequest> {
+    let cache = unsafe { uia.CreateCacheRequest() }.ok()?;
+    for property in [
+        UIA_NamePropertyId,
+        UIA_ClassNamePropertyId,
+        UIA_AutomationIdPropertyId,
+        UIA_BoundingRectanglePropertyId,
+        UIA_ControlTypePropertyId,
+        UIA_IsOffscreenPropertyId,
+    ] {
+        unsafe { cache.AddProperty(property) }.ok()?;
+    }
+    unsafe { cache.SetAutomationElementMode(AutomationElementMode_None) }.ok()?;
+    Some(cache)
 }
 
 fn bstr_string(value: windows::core::Result<BSTR>) -> String {
