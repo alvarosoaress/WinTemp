@@ -156,13 +156,17 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   [docs/TESTING.md](docs/TESTING.md).
 - **GPUI fixado em `=0.3.0`.** O painel usa os crates oficiais `gpui` e `gpui_platform`
   0.3.0 (pré-1.0), sem forks. O processo do painel só existe enquanto a janela está aberta.
-- **Consumo ainda acima de parte dos orçamentos nesta build:** depois de trocar a faixa e a
-  bandeja para Direct2D em modo software e usar leitura UIA em cache, o processo principal
-  mediu 8,07–8,25 MB privados (meta ≤ 8 MB), 31,4–32,5 MB de working set (meta ≤ 25 MB) e
-  0,54–0,77% de um núcleo em repouso (meta ≤ 0,1%, mantida a cadência UIA de 2 s). O painel
-  mediu 75,4–76,0 MB privados (teto revisado de 70 MB; working set 57,2–59,0 MB dentro de
-  60 MB). O teto do painel e o orçamento de CPU do núcleo aguardam decisão do
-  controlador/usuário; números, causas e opções em [docs/PERF.md](docs/PERF.md).
+- **Consumo (orçamentos finais):** depois de trocar a faixa e a bandeja para Direct2D em
+  modo software (WARP) e usar leitura UIA em cache, o processo principal mediu 8,07–8,25 MB
+  privados (teto 10 MB, alvo 8 MB), 31,4–32,5 MB de working set (teto 35 MB, alvo 32 MB) e
+  0,54–0,77% de um núcleo em repouso (teto 0,8%, alvo 0,6%, mantida a UIA a cada 2 s; cerca
+  de 0,05% do total em 16 threads). O painel mediu 75,4–76,0 MB privados (teto 80 MB, alvo
+  75 MB) e 57,2–59,0 MB de working set (teto 60 MB). Os tetos iniciais (8 MB/25 MB/0,1% no
+  núcleo; 60–70 MB no painel) foram revistos após medições reais — o piso do GPUI 0.3.0
+  oficial + D3D11 é 63,6–69,9 MB e a UIA de 2 s no mesmo processo custa ~0,47% de um
+  núcleo. Números, causas e opções para quem quiser limites mais apertados (painel Win32
+  nativo, probe em processo separado, renderizador GDI ou cadência UIA maior) estão em
+  [docs/PERF.md](docs/PERF.md).
 - **Binários sem assinatura** nesta versão e **clima da Open-Meteo** no plano gratuito é
   destinado a uso não comercial.
 - **Reinstalar sobre uma instalação existente** é só substituir os arquivos com o app

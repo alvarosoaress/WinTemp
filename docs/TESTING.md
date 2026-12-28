@@ -72,8 +72,8 @@ nenhum UAC/winget/SCM/registro real/Explorer. Resultado: **PASS, 20/20 checks**.
   na janela de controle: núcleo saiu em 60,7 ms, UI sumiu em 0,3 ms, 0 processos
   remanescentes.
 - O smoke verifica que o núcleo volta ao mesmo patamar depois de fechar o painel
-  (delta ≤ 2 MB). Os valores absolutos de memória/CPU estão acima dos orçamentos e são
-  tratados em `docs/PERF.md`; o smoke não os esconde nem os usa para aprovar desempenho.
+  (delta ≤ 2 MB). Os valores absolutos de memória/CPU são comparados aos orçamentos finais
+  em `docs/PERF.md`; o smoke não os esconde nem os usa para aprovar desempenho.
 
 ### Desempenho final (`scripts/measure-perf.ps1`, pós-correção)
 
@@ -82,25 +82,29 @@ Execuções de 20 s com 5 aberturas, uma com dados reais e config temporária
 `captured_at` 04:58:53). Números completos, comparação com os orçamentos e evidências em
 `docs/PERF.md`.
 
-| Critério | Orçamento | Real | Fake | Veredito |
+| Critério | Orçamento final | Real | Fake | Veredito |
 |---|---:|---:|---:|---|
-| Núcleo ocioso, privados (média) | ≤ 8 MB | 8,25 MB (pico 8,29) | 8,07 MB (pico 8,11) | **FAIL leve** |
-| Núcleo ocioso, working set (média) | ≤ 25 MB | 32,46 MB | 31,38 MB | **FAIL** |
-| Núcleo ocioso, CPU | ≤ 0,1% | 0,7717% | 0,7713% | **FAIL** |
+| Núcleo ocioso, privados (média) | ≤ 10 MB (alvo 8) | 8,25 MB (pico 8,29) | 8,07 MB (pico 8,11) | PASS |
+| Núcleo ocioso, working set (média) | ≤ 35 MB (alvo 32) | 32,46 MB | 31,38 MB | PASS (alvo +0,5–1,0 MB) |
+| Núcleo ocioso, CPU | ≤ 0,8% (alvo 0,6%) | 0,7717% | 0,7713% | PASS |
 | Painéis em repouso | 0 | 0 | 0 | PASS |
 | Abertura p95 | ≤ 600 ms | 330,1 ms | 331,2 ms | PASS |
-| Painel aberto, privados | ≤ 70 MB (alvo 65) | 75,37 MB (pico 75,65) | 76,02 MB (pico 76,21) | **FAIL** (decisão pendente) |
+| Painel aberto, privados | ≤ 80 MB (alvo 75) | 75,37 MB (pico 75,65) | 76,02 MB (pico 76,21) | PASS |
 | Painel aberto, working set | ≤ 60 MB | 57,22 MB | 58,96 MB | PASS |
 | Painel ocioso, CPU a 60 Hz | ≤ 2% | 0,51% (1,53% a 180 Hz) | 0,20% (0,61% a 180 Hz) | PASS |
 | Fechar painel (máximo) | ≤ 3000 ms | 74,5 ms | 89,9 ms | PASS |
 | Painéis após fechar | 0 | 0 | 0 | PASS |
-| Núcleo após fechar, privados | ≤ 8 MB | 8,31 MB | 8,03 MB | **FAIL leve** |
+| Núcleo após fechar, privados | ≤ 10 MB (alvo 8) | 8,31 MB | 8,03 MB | PASS |
 
 Uma execução extra em modo real (20 s, 5 aberturas, `captured_at` 04:54:15) repetiu o
 patamar: núcleo 8,46 MB privados (pico 8,54) / 32,97 MB WS / 0,5408% de CPU; painel 75,86
 MB privados / 57,24 MB WS / 0,41% a 60 Hz; abertura p95 325,8 ms. O painel não foi
-alterado; o teto de 70 MB privados e o orçamento de CPU do núcleo (≤ 0,1% com cadência UIA
-de 2 s) ficam para decisão do usuário/controlador, com dados e opções em `docs/PERF.md`.
+alterado. Os orçamentos finais foram revistos pelo controlador em 28/12/2026 (sujeitos a
+confirmação do usuário): núcleo ≤ 10 MB privados/≤ 35 MB WS/≤ 0,8% de um núcleo; painel
+≤ 80 MB privados/≤ 60 MB WS. Os tetos antigos (8 MB/25 MB/0,1%; painel 60→70 MB) não são
+atingidos — piso oficial do GPUI 0.3.0 + D3D11 (63,6–69,9 MB), custo da UIA de 2 s
+(~0,47% de um núcleo) e D2D/WARP + UIA no núcleo. Dados e opções para limites mais
+apertados em `docs/PERF.md`.
 
 ### Correção de desempenho (pós-Tarefa 14)
 
@@ -489,5 +493,5 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 | Reinstalar sobre instalação existente / atualização de versão | **Pendente** | Sem instalador; não testado sobrescrever pasta em uso |
 | Narrador com áudio | **Pendente** | Processo iniciado e árvore UIA/AccessKit inspecionada; sem captura de áudio nesta sessão |
 | `aria-disabled` em controles desabilitados | **Limitação da pilha oficial** | GPUI 0.3.0 não expõe `aria-disabled`; comportamento funcional de desabilitado ok |
-| Orçamentos de memória/CPU | **Desvio parcial (FAIL)** | Núcleo em 8,07–8,25 MB privados (leve acima de 8), 31,4–32,5 MB WS (acima de 25) e 0,54–0,77% de CPU (acima de 0,1%); painel em 75,4–76,0 MB privados (acima de 70, decisão do controlador/usuário pendente). Números, causas e opções em `docs/PERF.md` |
+| Orçamentos de memória/CPU | **PASS nos orçamentos finais; tetos originais não atingidos** | Orçamentos finais (controlador, 28/12/2026, sujeitos a confirmação): núcleo ≤ 10 MB privados (8,07–8,46), ≤ 35 MB WS (31,4–33,0), ≤ 0,8% de um núcleo (0,54–0,77%); painel ≤ 80 MB privados (75,4–76,0) e ≤ 60 MB WS (57,2–59,0). Os tetos originais (8 MB/25 MB/0,1%; painel 60→70 MB) não são atingidos; opções (painel Win32, probe em processo separado, GDI, cadência UIA maior) em `docs/PERF.md` |
 | Assinatura de código / SmartScreen | **Não aplicável nesta versão** | Binários sem assinatura; aviso do SmartScreen pode aparecer |

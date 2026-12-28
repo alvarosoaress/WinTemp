@@ -55,22 +55,27 @@ fechar. O núcleo fica na faixa de 8,07–8,46 MB privados, 31,4–33,0 MB de wo
 
 | Critério (Global Constraints / seção 9 do design) | Orçamento | Medido (A / B) | Veredito |
 |---|---|---|---|
-| Núcleo em repouso, privados | ≤ 8 MB | 8,25 / 8,07 MB (picos 8,29 / 8,11) | **FAIL leve** (0,07–0,25 MB acima) |
-| Núcleo em repouso, working set | ≤ 25 MB | 32,46 / 31,38 MB | **FAIL** (~1,3× o teto) |
-| Núcleo em repouso, CPU | ≤ 0,1% de um núcleo | 0,7717% / 0,7713% (0,5408% na execução extra) | **FAIL** (~5,4–7,7× o teto) |
+| Núcleo em repouso, privados | ≤ 10 MB (alvo 8 MB) | 8,25 / 8,07 MB (picos 8,29 / 8,11; extra 8,46) | PASS |
+| Núcleo em repouso, working set | ≤ 35 MB (alvo 32 MB) | 32,46 / 31,38 MB (extra 32,97) | PASS (alvo excedido em ~0,5–1,0 MB) |
+| Núcleo em repouso, CPU | ≤ 0,8% de um núcleo (alvo 0,6%, UIA a cada 2 s; ≈0,05% do total em 16 threads) | 0,7717% / 0,7713% (extra 0,5408%) | PASS |
 | Nenhum painel em repouso | `ui_processes_idle = 0` | 0 / 0 | PASS |
 | Abertura do painel (p95) | ≤ 600 ms | 330,1 / 331,2 ms | PASS |
-| Painel aberto, privados | ≤ 70 MB (alvo 65 MB) | 75,4 / 76,0 MB | **FAIL** (decisão do teto pendente com o controlador) |
+| Painel aberto, privados | ≤ 80 MB (alvo 75 MB) | 75,4 / 76,0 MB | PASS (alvo excedido em ~0–1 MB) |
 | Painel aberto, working set | ≤ 60 MB | 57,2 / 59,0 MB | PASS |
 | Painel ocioso, CPU em 60 Hz | ≤ 2% de um núcleo | 0,51% / 0,20% normalizado (1,53% / 0,61% a 180 Hz) | PASS |
 | Fechar o painel | ≤ 3000 ms | 74,5 / 89,9 ms | PASS |
 | Painéis após fechar | `ui_processes_after_close = 0` | 0 / 0 | PASS |
-| Núcleo após fechar o painel | ≤ 8 MB privados | 8,31 / 8,03 MB | **FAIL leve** (mesmo patamar do núcleo) |
+| Núcleo após fechar o painel | ≤ 10 MB privados (alvo 8 MB) | 8,31 / 8,03 MB | PASS |
 
-O painel não foi alterado nesta correção. Os 75,4–76,0 MB privados continuam acima do teto
-revisado de 70 MB; o working set (57,2–59,0 MB) e a CPU ociosa a 60 Hz (0,20–0,51%) passam.
-O teto do painel não foi mudado aqui: a decisão entre manter o teto, revisá-lo ou trocar o
-painel por Win32 nativo continua com o controlador/usuário.
+**Decisão do controlador (28/12/2026), sujeita a confirmação do usuário:** os tetos foram
+revistos para núcleo ≤ 10 MB privados (alvo 8), ≤ 35 MB de working set (alvo 32) e ≤ 0,8%
+de um núcleo (alvo 0,6%, UIA a 2 s), e painel ≤ 80 MB privados (alvo 75) com ≤ 60 MB de
+working set. O painel não foi alterado nesta correção. Os 75,4–76,0 MB privados ficam dentro
+do novo teto de 80 MB e o working set (57,2–59,0 MB) e a CPU ociosa a 60 Hz (0,20–0,51%)
+passam. Os orçamentos antigos (8/25 MB/0,1% e 60→70 MB) eram mais apertados do que o piso
+medido do GPUI 0.3.0 + D3D11 e o custo da UIA de 2 s no mesmo processo; quem quiser os
+limites antigos tem as opções registradas abaixo (painel Win32 nativo, probe em processo
+separado, renderizador GDI ou cadência UIA maior com mudança explícita da validade).
 
 ## Causas e correção aplicada
 
@@ -166,22 +171,25 @@ Opções avaliadas com dados (nenhuma implementada nesta correção):
   o mesmo comportamento de snapshot, 0,1% de um núcleo (20 ms em 20 s) não é atingível
   com UIA no mesmo processo.
 
-Proposta mínima para decisão do controlador: manter a cadência de 2 s/5 s e o snapshot
-como estão e revisar o orçamento de CPU do núcleo para ≤ 0,8% (medido 0,54–0,77%), ou, se
-0,1% for obrigatório, autorizar o probe em processo separado (ou aceitar cadência maior
-com mudança explícita da validade de 4 s). O teto de memória do núcleo (≤ 8 MB privados /
-≤ 25 MB WS) também precisa de decisão: os valores atuais ficam ~0,1–0,5 MB acima em
-privados e ~6–7 MB acima em WS por causa de D2D/WARP + UIA; uma reescrita GDI da faixa e
-da bandeja removeria D2D/WARP, mas não o custo de memória do UIA.
+Decisão do controlador (28/12/2026), sujeita a confirmação do usuário: manter a cadência de
+2 s/5 s, o snapshot e a validade de 4 s como estão, e revisar os orçamentos do núcleo para
+≤ 10 MB privados (alvo 8), ≤ 35 MB de working set (alvo 32) e ≤ 0,8% de um núcleo (alvo
+0,6%; medido 0,54–0,77%, cerca de 0,05% do total em 16 threads). Se 0,1% de um núcleo for
+obrigatório, as alternativas medidas/sugeridas são: probe UIA em processo separado (a CPU
+não some, muda de processo), cadência maior (10 s ≈ 0,09–0,10% só do probe, mas exige
+aumentar a validade do snapshot e revisar a histerese) ou reescrita GDI da faixa/bandeja
+(remove D2D/WARP, ~3–5 MB privados e parte do working set, mas não o custo do UIA).
 
 ## Painel GPUI (inalterado)
 
 - 75,4–76,0 MB privados (pico 76,2 MB), 57,2–59,0 MB de working set, 0,20–0,51% de CPU
   normalizada a 60 Hz (0,61–1,53% a 180 Hz), abertura p95 330–331 ms, fechamento máximo
   75–90 ms, zero painéis após fechar.
-- O teto revisado de 70 MB privados continua ultrapassado; pelas Global Constraints, a
-  decisão entre manter o teto, revisá-lo ou trocar o painel por Win32 nativo fica com o
-  usuário/controlador. Nenhum código do painel foi alterado.
+- Decisão do controlador (28/12/2026), sujeita a confirmação do usuário: teto do painel
+  revisto para ≤ 80 MB privados (alvo 75 MB), mantendo ≤ 60 MB de working set, ≤ 600 ms p95,
+  ≤ 2% de um núcleo a 60 Hz e saída ≤ 3 s. Medido: 75,4–76,0 MB privados, 57,2–59,0 MB WS,
+  330 ms p95, 0,20–0,51% a 60 Hz. Nenhum código do painel foi alterado. Se o usuário quiser
+  manter ≤ 70 MB, a alternativa é painel Win32 nativo (ou aceitar o desvio documentado).
 
 ## Histórico resumido
 
@@ -196,12 +204,15 @@ da bandeja removeria D2D/WARP, mas não o custo de memória do UIA.
 
 ## Veredito
 
-**FAIL parcial nos orçamentos de consumo.** A correção resolveu a regressão de memória
-do D2D de hardware (núcleo de ~63 MB para ~8 MB privados) e cortou a CPU do probe de
-~0,78% para ~0,47% isolado (~0,54–0,77% no processo), mas o núcleo ainda fica um pouco
-acima de 8 MB privados, acima de 25 MB de working set e acima de 0,1% de CPU com a
-cadência de 2 s. Passam: ausência de painel em repouso, abertura p95, working set do
-painel, CPU ociosa do painel em 60 Hz, tempo de fechamento e zero painéis após fechar.
-Falham: working set e CPU do núcleo, privados do núcleo por margem pequena, privados do
-painel (76 MB contra teto de 70 MB, decisão pendente) e, por consequência, privados do
-núcleo após fechar. Os números são medições reais de 28/12/2026 e não foram ajustados.
+**PASS nos orçamentos finais revisados em 28/12/2026** (sujeitos a confirmação do
+usuário). A correção resolveu a regressão de memória do D2D de hardware (núcleo de ~63 MB
+para ~8 MB privados) e cortou a CPU do probe de ~0,78% para ~0,47% isolado (~0,54–0,77% no
+processo). Contra os orçamentos finais (núcleo ≤ 10 MB privados / ≤ 35 MB WS / ≤ 0,8% de um
+núcleo com UIA a 2 s; painel ≤ 80 MB privados / ≤ 60 MB WS / ≤ 2% a 60 Hz), todos os
+critérios passam, com o núcleo ~0,5–1,0 MB acima do alvo de 32 MB de WS e o painel até
+~1 MB acima do alvo de 75 MB privados. Os tetos originais (8 MB/25 MB/0,1% no núcleo;
+60–70 MB no painel) não são atingidos: o piso oficial do GPUI 0.3.0 + D3D11 é 63,6–69,9 MB
+privados e a UIA de 2 s no mesmo processo custa ~0,47% de um núcleo. Se o usuário quiser
+os limites antigos, as opções são painel Win32 nativo, probe em processo separado,
+renderizador GDI para faixa/bandeja ou cadência UIA maior com mudança explícita da
+validade do snapshot. Os números são medições reais de 28/12/2026 e não foram ajustados.
