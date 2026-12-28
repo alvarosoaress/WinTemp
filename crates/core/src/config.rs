@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::IndicatorKind;
+use crate::domain::{IconKind, IndicatorKind, WeatherIcon};
 
 /// Versão de schema gravada por esta build.
 pub const CURRENT_SCHEMA: u32 = 1;
@@ -29,6 +29,7 @@ pub struct Config {
     pub tray: TrayConfig,
     pub startup: StartupConfig,
     pub theme: Theme,
+    pub icons: IconConfig,
 }
 
 impl Default for Config {
@@ -41,6 +42,7 @@ impl Default for Config {
             tray: TrayConfig::default(),
             startup: StartupConfig::default(),
             theme: Theme::default(),
+            icons: IconConfig::default(),
         }
     }
 }
@@ -83,6 +85,71 @@ impl Config {
             place.validate()?;
         }
         Ok(())
+    }
+}
+
+/// Ícone alternativo da GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuIconChoice {
+    #[default]
+    Card,
+    Fan,
+    Thermometer,
+    None,
+}
+
+/// Ícone alternativo da CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuIconChoice {
+    #[default]
+    Processor,
+    Circuit,
+    Thermometer,
+    None,
+}
+
+/// Modo dos ícones do clima.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeatherIconChoice {
+    /// Ícone automático da condição atual.
+    #[default]
+    Standard,
+    None,
+}
+
+/// Preferências visuais dos ícones dos indicadores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IconConfig {
+    pub gpu: GpuIconChoice,
+    pub cpu: CpuIconChoice,
+    pub weather: WeatherIconChoice,
+}
+
+impl IconConfig {
+    /// Glifo efetivo do indicador conforme as escolhas e a condição do clima.
+    pub fn indicator_icon(self, kind: IndicatorKind, weather: WeatherIcon) -> IconKind {
+        match kind {
+            IndicatorKind::Gpu => match self.gpu {
+                GpuIconChoice::Card => IconKind::Gpu,
+                GpuIconChoice::Fan => IconKind::GpuFan,
+                GpuIconChoice::Thermometer => IconKind::Thermometer,
+                GpuIconChoice::None => IconKind::None,
+            },
+            IndicatorKind::Cpu => match self.cpu {
+                CpuIconChoice::Processor => IconKind::Cpu,
+                CpuIconChoice::Circuit => IconKind::CpuCircuit,
+                CpuIconChoice::Thermometer => IconKind::Thermometer,
+                CpuIconChoice::None => IconKind::None,
+            },
+            IndicatorKind::Weather => match self.weather {
+                WeatherIconChoice::Standard => IconKind::Weather(weather),
+                WeatherIconChoice::None => IconKind::None,
+            },
+        }
     }
 }
 
@@ -348,7 +415,7 @@ impl std::error::Error for ConfigError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::IndicatorKind;
+    use crate::domain::{IconKind, IndicatorKind, WeatherIcon};
 
     fn manual_place() -> Place {
         Place {
@@ -629,6 +696,103 @@ mod tests {
         assert_eq!(cfg.refresh.weather_mins, 30);
         assert_eq!(cfg.tray.mode, TrayMode::TaskbarPreferred);
         assert_eq!(cfg.weather.location, LocationSetting::Unset);
+        assert_eq!(cfg.icons, IconConfig::default());
+    }
+
+    #[test]
+    fn icon_config_defaults_and_maps_every_choice() {
+        let defaults = Config::default().icons;
+        assert_eq!(defaults.gpu, GpuIconChoice::Card);
+        assert_eq!(defaults.cpu, CpuIconChoice::Processor);
+        assert_eq!(defaults.weather, WeatherIconChoice::Standard);
+
+        let weather = WeatherIcon::Rain;
+        let gpu_cases = [
+            (GpuIconChoice::Card, IconKind::Gpu),
+            (GpuIconChoice::Fan, IconKind::GpuFan),
+            (GpuIconChoice::Thermometer, IconKind::Thermometer),
+            (GpuIconChoice::None, IconKind::None),
+        ];
+        for (choice, expected) in gpu_cases {
+            let icons = IconConfig {
+                gpu: choice,
+                ..defaults
+            };
+            assert_eq!(
+                icons.indicator_icon(IndicatorKind::Gpu, weather),
+                expected,
+                "GPU {choice:?}"
+            );
+        }
+
+        let cpu_cases = [
+            (CpuIconChoice::Processor, IconKind::Cpu),
+            (CpuIconChoice::Circuit, IconKind::CpuCircuit),
+            (CpuIconChoice::Thermometer, IconKind::Thermometer),
+            (CpuIconChoice::None, IconKind::None),
+        ];
+        for (choice, expected) in cpu_cases {
+            let icons = IconConfig {
+                cpu: choice,
+                ..defaults
+            };
+            assert_eq!(
+                icons.indicator_icon(IndicatorKind::Cpu, weather),
+                expected,
+                "CPU {choice:?}"
+            );
+        }
+
+        let icons = IconConfig {
+            weather: WeatherIconChoice::Standard,
+            ..defaults
+        };
+        assert_eq!(
+            icons.indicator_icon(IndicatorKind::Weather, weather),
+            IconKind::Weather(weather)
+        );
+        let icons = IconConfig {
+            weather: WeatherIconChoice::None,
+            ..defaults
+        };
+        assert_eq!(
+            icons.indicator_icon(IndicatorKind::Weather, weather),
+            IconKind::None
+        );
+    }
+
+    #[test]
+    fn icon_choices_roundtrip_and_old_config_keeps_defaults() {
+        let mut cfg = Config::default();
+        cfg.icons.gpu = GpuIconChoice::Fan;
+        cfg.icons.cpu = CpuIconChoice::Circuit;
+        cfg.icons.weather = WeatherIconChoice::None;
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"gpu\":\"fan\""), "{json}");
+        assert!(json.contains("\"cpu\":\"circuit\""), "{json}");
+        assert!(json.contains("\"weather\":\"none\""), "{json}");
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.icons, cfg.icons);
+
+        assert_eq!(
+            serde_json::to_string(&GpuIconChoice::None).unwrap(),
+            "\"none\""
+        );
+        assert_eq!(
+            serde_json::to_string(&WeatherIconChoice::Standard).unwrap(),
+            "\"standard\""
+        );
+
+        let old: Config = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(
+            old.icons,
+            IconConfig {
+                gpu: GpuIconChoice::Card,
+                cpu: CpuIconChoice::Processor,
+                weather: WeatherIconChoice::Standard,
+            }
+        );
     }
 
     #[test]

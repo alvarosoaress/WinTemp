@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use monitor_core::domain::PlacementMode;
+use monitor_core::domain::{IconKind, PlacementMode};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -547,22 +547,25 @@ impl StripRender {
             }
 
             for segment in &layout.segments {
-                let brush = solid_brush(target, segment.rgba)?;
-                let icon_x = segment.icon.0 as f32 / scale;
-                let icon_y = segment.icon.1 as f32 / scale;
-                let transform = Matrix3x2 {
-                    m11: 1.0,
-                    m12: 0.0,
-                    m21: 0.0,
-                    m22: 1.0,
-                    m31: icon_x,
-                    m32: icon_y,
-                };
-                target.SetTransform(&transform);
-                for shape in icons::primitives(segment.icon_kind) {
-                    draw_shape(target, d2d, &shape, &brush)?;
+                if segment.icon_kind != IconKind::None {
+                    let brush = solid_brush(target, segment.rgba)?;
+                    let icon_x = segment.icon.0 as f32 / scale;
+                    let icon_y = segment.icon.1 as f32 / scale;
+                    let transform = Matrix3x2 {
+                        m11: 1.0,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: 1.0,
+                        m31: icon_x,
+                        m32: icon_y,
+                    };
+                    target.SetTransform(&transform);
+                    for shape in icons::primitives(segment.icon_kind) {
+                        draw_shape(target, d2d, &shape, &brush)?;
+                    }
+                    target.SetTransform(&identity);
                 }
-                target.SetTransform(&identity);
+                let brush = solid_brush(target, segment.rgba)?;
 
                 if segment.text.is_empty() {
                     continue;
@@ -1219,6 +1222,48 @@ mod tests {
         assert_eq!(at(2, 1), [0, 0, 0, 1]);
         assert_eq!(at(3, 2), [0, 0, 0, 1]);
         assert_eq!(at(4, 2), [0, 0, 0, 0], "fora da borda direita");
+    }
+
+    #[test]
+    fn no_icon_renders_narrower_and_keeps_text_pixels() {
+        let mut render = renderer();
+        let with_icons = model();
+        let without_icons = StripModel::new(
+            with_icons
+                .segments
+                .iter()
+                .map(|view| {
+                    let mut view = view.clone();
+                    view.icon = IconKind::None;
+                    view
+                })
+                .collect(),
+        );
+        let (with_size, _) = render.measure(&with_icons, 1.0);
+        let (without_size, _) = render.measure(&without_icons, 1.0);
+        assert_eq!(without_size.height, 32);
+        assert_eq!(with_size.width - without_size.width, 60);
+
+        let bytes = render
+            .render(&without_icons, PlacementMode::Full, BarTheme::Dark, 1.0)
+            .to_vec();
+        assert_eq!(
+            bytes.len(),
+            (without_size.width * without_size.height * 4) as usize
+        );
+        assert!(
+            bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] >= 200),
+            "texto sem ícone precisa ser desenhado"
+        );
+        let layout = render.layout().expect("layout do último render").clone();
+        assert!(
+            layout
+                .segments
+                .iter()
+                .all(|segment| segment.icon.0 == segment.icon.2)
+        );
+        let second = &layout.segments[1];
+        assert_eq!(layout.hit_test(second.rect.0 + 1, 16), Some(1));
     }
 
     #[test]

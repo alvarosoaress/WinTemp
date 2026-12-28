@@ -2,11 +2,11 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, Role, Window, div, px, svg};
-use monitor_core::config::{LocationSetting, PlaceSource};
-use monitor_core::domain::{IndicatorKind, IndicatorState, format_temp_full};
+use monitor_core::config::{IconConfig, LocationSetting, PlaceSource};
+use monitor_core::domain::{IndicatorKind, IndicatorState, WeatherIcon, format_temp_full};
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
-use crate::assets::weather_icon_path;
+use crate::assets::icon_kind_path;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
@@ -49,6 +49,10 @@ fn local_hhmm(unix_secs: i64) -> String {
         let secs = unix_secs.rem_euclid(86400);
         format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
     }
+}
+
+fn weather_card_icon_path(icons: IconConfig, weather: WeatherIcon) -> Option<&'static str> {
+    icon_kind_path(icons.indicator_icon(IndicatorKind::Weather, weather))
 }
 
 fn weather_card(
@@ -114,18 +118,12 @@ fn weather_card(
                 .child(heading),
         );
 
+    let mut summary = div().flex().flex_row().items_center().gap(px(14.0));
+    if let Some(path) = weather_card_icon_path(snapshot.config.icons, weather.icon) {
+        summary = summary.child(svg().path(path).size(px(44.0)).text_color(icon_color));
+    }
     content = content.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
-            .child(
-                svg()
-                    .path(weather_icon_path(weather.icon))
-                    .size(px(44.0))
-                    .text_color(icon_color),
-            )
+        summary
             .child(
                 div()
                     .flex()
@@ -772,4 +770,22 @@ pub(crate) fn render(
         .gap(px(20.0))
         .children(sections)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monitor_core::config::WeatherIconChoice;
+    use monitor_core::domain::WeatherIcon;
+
+    #[test]
+    fn weather_card_icon_respects_weather_icon_choice() {
+        let mut icons = IconConfig::default();
+        assert_eq!(
+            weather_card_icon_path(icons, WeatherIcon::Rain),
+            Some("icons/rain.svg")
+        );
+        icons.weather = WeatherIconChoice::None;
+        assert_eq!(weather_card_icon_path(icons, WeatherIcon::Rain), None);
+    }
 }

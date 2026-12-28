@@ -3,12 +3,15 @@
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
-use monitor_core::domain::{IconKind, IndicatorKind, WeatherIcon};
+use monitor_core::domain::{IconKind, WeatherIcon};
 
 /// Ícones próprios do painel (16×16, `currentColor`, licença MIT).
-pub const ICON_NAMES: [&str; 20] = [
+pub const ICON_NAMES: [&str; 23] = [
     "gpu",
+    "gpu-fan",
     "cpu",
+    "cpu-circuit",
+    "thermometer",
     "clear-day",
     "clear-night",
     "partly-cloudy-day",
@@ -42,7 +45,10 @@ macro_rules! icon_table {
 
 icon_table! {
     "gpu.svg" => "gpu.svg",
+    "gpu-fan.svg" => "gpu-fan.svg",
     "cpu.svg" => "cpu.svg",
+    "cpu-circuit.svg" => "cpu-circuit.svg",
+    "thermometer.svg" => "thermometer.svg",
     "clear-day.svg" => "clear-day.svg",
     "clear-night.svg" => "clear-night.svg",
     "partly-cloudy-day.svg" => "partly-cloudy-day.svg",
@@ -104,21 +110,16 @@ pub fn weather_icon_path(icon: WeatherIcon) -> &'static str {
     }
 }
 
-/// Caminho de asset de um ícone de indicador.
-pub fn icon_kind_path(icon: IconKind) -> &'static str {
+/// Caminho de asset de um ícone de indicador; `None` quando não há ícone.
+pub fn icon_kind_path(icon: IconKind) -> Option<&'static str> {
     match icon {
-        IconKind::Gpu => "icons/gpu.svg",
-        IconKind::Cpu => "icons/cpu.svg",
-        IconKind::Weather(weather) => weather_icon_path(weather),
-    }
-}
-
-/// Caminho de asset do ícone de um tipo de indicador.
-pub fn indicator_icon_path(kind: IndicatorKind) -> &'static str {
-    match kind {
-        IndicatorKind::Gpu => "icons/gpu.svg",
-        IndicatorKind::Cpu => "icons/cpu.svg",
-        IndicatorKind::Weather => "icons/unknown.svg",
+        IconKind::Gpu => Some("icons/gpu.svg"),
+        IconKind::GpuFan => Some("icons/gpu-fan.svg"),
+        IconKind::Cpu => Some("icons/cpu.svg"),
+        IconKind::CpuCircuit => Some("icons/cpu-circuit.svg"),
+        IconKind::Thermometer => Some("icons/thermometer.svg"),
+        IconKind::Weather(weather) => Some(weather_icon_path(weather)),
+        IconKind::None => None,
     }
 }
 
@@ -137,5 +138,28 @@ mod tests {
         }
         assert!(Assets.load("icons/missing.svg").unwrap().is_none());
         assert_eq!(Assets.list("icons").unwrap().len(), ICON_NAMES.len());
+        assert_eq!(ICON_NAMES.len(), 23);
+    }
+
+    #[test]
+    fn icon_paths_cover_alternate_glyphs_and_none() {
+        assert_eq!(icon_kind_path(IconKind::None), None);
+        assert_eq!(icon_kind_path(IconKind::Gpu), Some("icons/gpu.svg"));
+        assert_eq!(icon_kind_path(IconKind::GpuFan), Some("icons/gpu-fan.svg"));
+        assert_eq!(icon_kind_path(IconKind::Cpu), Some("icons/cpu.svg"));
+        assert_eq!(
+            icon_kind_path(IconKind::CpuCircuit),
+            Some("icons/cpu-circuit.svg")
+        );
+        assert_eq!(
+            icon_kind_path(IconKind::Thermometer),
+            Some("icons/thermometer.svg")
+        );
+        assert_eq!(
+            icon_kind_path(IconKind::Weather(
+                monitor_core::domain::WeatherIcon::ClearDay
+            )),
+            Some("icons/clear-day.svg")
+        );
     }
 }

@@ -59,9 +59,19 @@ impl UnavailableReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IconKind {
+    /// Placa de vídeo com ventoinha (GPU, padrão).
     Gpu,
+    /// Ventoinha isolada (GPU).
+    GpuFan,
+    /// Processador com pinos (CPU, padrão).
     Cpu,
+    /// Circuito com contatos (CPU).
+    CpuCircuit,
+    /// Termômetro (GPU ou CPU).
+    Thermometer,
     Weather(WeatherIcon),
+    /// Sem ícone.
+    None,
 }
 
 /// Estado resumido de um indicador, usado para cor e opacidade.
@@ -624,6 +634,20 @@ mod tests {
         assert!(json.contains("\"icon\":\"gpu\""), "{json}");
         assert!(json.contains("\"state\":\"unavailable\""), "{json}");
         assert_eq!(serde_json::from_str::<IndicatorView>(&json).unwrap(), gpu);
+    }
+
+    #[test]
+    fn new_icon_kinds_serialize_as_snake_case_and_roundtrip() {
+        for (icon, json) in [
+            (IconKind::GpuFan, "\"gpu_fan\""),
+            (IconKind::CpuCircuit, "\"cpu_circuit\""),
+            (IconKind::Thermometer, "\"thermometer\""),
+            (IconKind::None, "\"none\""),
+        ] {
+            let encoded = serde_json::to_string(&icon).unwrap();
+            assert_eq!(encoded, json);
+            assert_eq!(serde_json::from_str::<IconKind>(&encoded).unwrap(), icon);
+        }
     }
 
     #[test]

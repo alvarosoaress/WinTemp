@@ -345,14 +345,19 @@ pub fn layout_with(
     let pill_top = (height - pill_height) / 2;
     let pill_inset = to_px(HOVER_INSET_X_DIP);
 
-    // Prefixo do segmento antes do texto: margem + ícone + espaço.
-    let text_offset_dip = SEGMENT_PADDING_X_DIP + ICON_SIZE_DIP + ICON_TEXT_GAP_DIP;
     let separator_gap_dip = 2.0 * SEPARATOR_MARGIN_DIP + 1.0 / scale;
 
     let mut cursor = STRIP_PADDING_X_DIP;
     let count = model.segments.len();
     layout.segments.reserve(count);
     for (index, view) in model.segments.iter().enumerate() {
+        let has_icon = view.icon != IconKind::None;
+        // Prefixo do segmento antes do texto: margem + ícone + espaço (ou só margem).
+        let text_offset_dip = if has_icon {
+            SEGMENT_PADDING_X_DIP + ICON_SIZE_DIP + ICON_TEXT_GAP_DIP
+        } else {
+            SEGMENT_PADDING_X_DIP
+        };
         let text = segment_text(view, mode);
         let text_width_dip = if text.is_empty() {
             0.0
@@ -364,6 +369,16 @@ pub fn layout_with(
         let left = to_px(cursor);
         let right = to_px(cursor + segment_width_dip);
         let icon_left = to_px(cursor + SEGMENT_PADDING_X_DIP);
+        let icon = if has_icon {
+            (
+                icon_left,
+                icon_top,
+                icon_left + icon_size,
+                icon_top + icon_size,
+            )
+        } else {
+            (icon_left, icon_top, icon_left, icon_top)
+        };
         let text_x = to_px(cursor + text_offset_dip);
         let pill_left = left + pill_inset;
         let pill_right = (right - pill_inset).max(pill_left);
@@ -373,12 +388,7 @@ pub fn layout_with(
             kind: view.kind,
             icon_kind: view.icon,
             rect: (left, 0, right, height),
-            icon: (
-                icon_left,
-                icon_top,
-                icon_left + icon_size,
-                icon_top + icon_size,
-            ),
+            icon,
             text_x,
             pill: (pill_left, pill_top, pill_right, pill_top + pill_height),
             text,
@@ -547,6 +557,69 @@ mod tests {
         );
         assert!(compact.separators.is_empty());
         assert_eq!(compact.segments[1].text_x, 83);
+    }
+
+    #[test]
+    fn no_icon_removes_glyph_space_and_shrinks_segment() {
+        let with_icon = StripModel::new(vec![gpu("45°", IndicatorState::Ok)]);
+        let mut without_view = gpu("45°", IndicatorState::Ok);
+        without_view.icon = IconKind::None;
+        let without_icon = StripModel::new(vec![without_view]);
+
+        let with = layout(&with_icon, PlacementMode::Full);
+        let without = layout(&without_icon, PlacementMode::Full);
+        assert_eq!(with.segments[0].rect, (4, 0, 85, 32));
+        assert_eq!(without.segments[0].rect, (4, 0, 65, 32));
+        assert_eq!(without.width, 69);
+        assert_eq!(with.width - without.width, 20);
+        let segment = &without.segments[0];
+        assert_eq!(segment.icon.2 - segment.icon.0, 0);
+        assert_eq!(segment.icon.3 - segment.icon.1, 0);
+        assert_eq!(segment.text_x, 10);
+        assert_eq!(segment.text, "GPU 45°");
+
+        let compact_without = layout(&without_icon, PlacementMode::Compact);
+        let compact_with = layout(&with_icon, PlacementMode::Compact);
+        assert_eq!(compact_without.width, 41);
+        assert_eq!(compact_with.width - compact_without.width, 20);
+        assert_eq!(compact_without.segments[0].text_x, 10);
+        assert_eq!(compact_without.segments[0].text, "45°");
+    }
+
+    #[test]
+    fn mixed_none_icon_keeps_neighbors_geometry_and_hit_test() {
+        let mut cpu_view = cpu("52°", IndicatorState::Ok);
+        cpu_view.icon = IconKind::None;
+        let mixed = StripModel::new(vec![
+            gpu("45°", IndicatorState::Ok),
+            cpu_view,
+            weather("28°", IndicatorState::Ok),
+        ]);
+        let layout = layout(&mixed, PlacementMode::Full);
+        assert_eq!(layout.width, 217);
+        assert_eq!(
+            layout.segments.iter().map(|s| s.rect).collect::<Vec<_>>(),
+            vec![(4, 0, 85, 32), (92, 0, 153, 32), (160, 0, 213, 32)]
+        );
+        assert_eq!(layout.segments[1].icon.2 - layout.segments[1].icon.0, 0);
+        assert_eq!(layout.segments[1].text_x, 98);
+        assert_eq!(layout.separators, vec![88, 156]);
+        assert_eq!(layout.hit_test(92, 16), Some(1));
+        assert_eq!(layout.hit_test(152, 16), Some(1));
+        assert_eq!(layout.hit_test(156, 16), None);
+        assert_eq!(layout.hit_test(160, 16), Some(2));
+    }
+
+    #[test]
+    fn alternate_icons_survive_layout() {
+        let mut gpu_view = gpu("45°", IndicatorState::Ok);
+        gpu_view.icon = IconKind::GpuFan;
+        let mut cpu_view = cpu("52°", IndicatorState::Ok);
+        cpu_view.icon = IconKind::CpuCircuit;
+        let mixed = StripModel::new(vec![gpu_view, cpu_view]);
+        let layout = layout(&mixed, PlacementMode::Full);
+        assert_eq!(layout.segments[0].icon_kind, IconKind::GpuFan);
+        assert_eq!(layout.segments[1].icon_kind, IconKind::CpuCircuit);
     }
 
     #[test]

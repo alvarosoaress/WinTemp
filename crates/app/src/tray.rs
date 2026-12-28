@@ -1001,12 +1001,10 @@ mod tests {
             provider: WeatherProviderId::OpenMeteo,
             attribution: WEATHER_ATTRIBUTION,
         };
-        let stale_view = weather_indicator(&weather_ready(
-            Some(&place),
-            &weather,
-            1_700_000_000,
-            Freshness::Stale,
-        ));
+        let stale_view = weather_indicator(
+            &weather_ready(Some(&place), &weather, 1_700_000_000, Freshness::Stale),
+            monitor_core::config::IconConfig::default(),
+        );
         let stale_tip = numeric_tooltip(&stale_view);
         assert!(stale_tip.starts_with("Clima:"), "{stale_tip}");
         assert!(stale_tip.contains("Desatualizado"), "{stale_tip}");
@@ -1014,12 +1012,10 @@ mod tests {
         assert!(stale_tip.contains("Atualizado às 19:13"), "{stale_tip}");
         assert!(stale_tip.chars().count() <= TOOLTIP_MAX_CHARS);
 
-        let very_old_view = weather_indicator(&weather_ready(
-            Some(&place),
-            &weather,
-            1_700_000_000,
-            Freshness::VeryOld,
-        ));
+        let very_old_view = weather_indicator(
+            &weather_ready(Some(&place), &weather, 1_700_000_000, Freshness::VeryOld),
+            monitor_core::config::IconConfig::default(),
+        );
         let very_old_tip = numeric_tooltip(&very_old_view);
         assert!(
             very_old_tip.contains("Muito desatualizado"),

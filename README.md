@@ -23,16 +23,18 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
 ## O que faz
 
 - **Faixa na barra:** mostra GPU, CPU e clima na ordem escolhida, com ícones vetoriais
-  próprios, separadores e cores de atenção a partir de 80 °C e de perigo a partir de 90 °C.
-  Sem leitura, aparece `—` e o motivo na dica; nunca um valor inventado ou `0 °C`.
+  próprios (placa, ventoinha, termômetro, circuito, ícone do clima ou nenhum), separadores
+  e cores de atenção a partir de 80 °C e de perigo a partir de 90 °C. Sem leitura, aparece
+  `—` e o motivo na dica; nunca um valor inventado ou `0 °C`.
 - **Fallback para a bandeja:** sem vão por 3 s, a faixa some e entram ícones numéricos
   (um por indicador visível) ou um ícone único com o valor mais quente. A faixa só volta
   depois de 3 snapshots válidos do mesmo modo cobrindo pelo menos 10 s. O modo “Ícones da
   bandeja” fica na bandeja até você trocar.
 - **Painel de configurações:** três abas (Painel, Clima, Sistema) para ordem e
   visibilidade dos indicadores, intervalos de sensores (2, 5 ou 10 s) e clima (15, 30 ou
-  60 min), “Atualizar agora”, tema Claro/Escuro/Sistema, “Iniciar com o Windows”, posição
-  dos indicadores, estilo do fallback, localização manual ou por IP e o auxiliar de CPU.
+  60 min), “Atualizar agora”, tema Claro/Escuro/Sistema, ícones da GPU/CPU/clima (incluindo
+  nenhum ícone), “Iniciar com o Windows”, posição dos indicadores, estilo do fallback,
+  localização manual ou por IP e o auxiliar de CPU.
 - **Clima sem chave de API:** dados atuais da Open-Meteo; busca de cidades por nome; a
   localização por IP só é usada depois de você escolher “Detectar por IP” e confirmar
   “Detectar”. Com localização não definida, o app não consulta nenhum provedor de IP.

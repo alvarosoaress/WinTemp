@@ -135,7 +135,7 @@ pub fn render_single_icon(indicators: &[IndicatorView], size: u32) -> Vec<u8> {
     let theme = BarTheme::from_light(light);
     let text = single_value_text(indicators);
     let rgba = single_rgba(indicators, theme);
-    render_glyph_and_text(&thermometer_glyph(), &text, rgba, size)
+    render_glyph_and_text(&icons::thermometer_icon(), &text, rgba, size)
 }
 
 /// Texto do ícone único: maior temperatura entre os indicadores visíveis ou `—`.
@@ -211,29 +211,6 @@ fn single_rgba(indicators: &[IndicatorView], theme: BarTheme) -> [u8; 4] {
         }
     };
     [r, g, b, 255]
-}
-
-/// Termômetro simples na caixa 16×16 DIP (haste contornada, bulbo e coluna).
-fn thermometer_glyph() -> Vec<IconPrimitive> {
-    vec![
-        IconPrimitive::RoundedRect {
-            rect: (6.0, 1.2, 10.0, 11.6),
-            radius: 2.0,
-            filled: false,
-            width: 1.6,
-        },
-        IconPrimitive::Circle {
-            center: (8.0, 12.2),
-            radius: 2.9,
-            filled: true,
-            width: 0.0,
-        },
-        IconPrimitive::Line {
-            from: (8.0, 6.0),
-            to: (8.0, 11.0),
-            width: 1.4,
-        },
-    ]
 }
 
 /// Converte pixels BGRA (alfa reto ou pré-multiplicado) em `HICON`.
@@ -574,11 +551,16 @@ fn render_pixels(
     }
 
     let size_f = size as f32;
+    let has_glyph = !glyph.is_empty();
     let glyph_side = (size_f * 0.34).max(6.0);
     let glyph_scale = glyph_side / 16.0;
 
-    // Texto: começa com metade do lado; encolhe se não couber na largura útil.
-    let mut font_size = size_f * 0.50;
+    // Texto: começa com metade do lado; sem glifo, usa fonte maior. Encolhe se não couber.
+    let mut font_size = if has_glyph {
+        size_f * 0.50
+    } else {
+        size_f * 0.62
+    };
     let format = make_text_format(&dwrite, family, font_size, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
     let mut layout = make_layout(&dwrite, text, &format)?;
     let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -603,23 +585,29 @@ fn render_pixels(
         target.Clear(Some(&clear));
         let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?;
 
-        let glyph_transform = Matrix3x2 {
-            m11: glyph_scale,
-            m12: 0.0,
-            m21: 0.0,
-            m22: glyph_scale,
-            m31: 2.0,
-            m32: 2.0,
-        };
-        target.SetTransform(&glyph_transform);
-        for shape in glyph {
-            draw_shape(&target, &d2d, shape, &brush)?;
-        }
         let identity = Matrix3x2::identity();
-        target.SetTransform(&identity);
+        if has_glyph {
+            let glyph_transform = Matrix3x2 {
+                m11: glyph_scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: glyph_scale,
+                m31: 2.0,
+                m32: 2.0,
+            };
+            target.SetTransform(&glyph_transform);
+            for shape in glyph {
+                draw_shape(&target, &d2d, shape, &brush)?;
+            }
+            target.SetTransform(&identity);
+        }
 
         let x = (size_f - metrics.width) / 2.0 - metrics.left;
-        let center_y = size_f * 0.70;
+        let center_y = if has_glyph {
+            size_f * 0.70
+        } else {
+            size_f * 0.50
+        };
         let y = center_y - metrics.height / 2.0 - metrics.top;
         target.DrawTextLayout(
             Vector2 { x, y },
@@ -887,6 +875,32 @@ mod tests {
         assert_eq!(DESTROY_COUNT.load(Ordering::SeqCst), before);
         drop(icon);
         assert_eq!(DESTROY_COUNT.load(Ordering::SeqCst), before + 1);
+    }
+
+    #[test]
+    fn none_icon_numeric_centers_text_without_glyph() {
+        let mut view = gpu_view();
+        view.icon = IconKind::None;
+        let pixels = render_numeric_icon_with_theme(&view, 32, false);
+        assert_eq!(pixels.len(), 4096);
+        let mut min_y = 32u32;
+        let mut max_y = 0u32;
+        let mut visible = 0usize;
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                if pixels[((y * 32 + x) * 4 + 3) as usize] > 32 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    visible += 1;
+                }
+            }
+        }
+        assert!(visible > 20, "texto sem glifo deve ter pixels visíveis");
+        let center = (min_y + max_y) as f32 / 2.0;
+        assert!(
+            (center - 15.5).abs() <= 2.0,
+            "centro vertical {center} (min {min_y}, max {max_y})"
+        );
     }
 
     #[test]

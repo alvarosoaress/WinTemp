@@ -50,6 +50,9 @@ pub enum ControlKey {
     RefreshInterval(RefreshKind),
     RefreshNow,
     Theme,
+    GpuIcon,
+    CpuIcon,
+    WeatherIcon,
     TrayMode,
     FallbackIconMode,
     Startup,
@@ -564,6 +567,9 @@ pub fn control_key(command: &UiCommand) -> ControlKey {
         UiCommand::MoveIndicator { kind, delta } => ControlKey::MoveIndicator(*kind, *delta),
         UiCommand::SetRefresh { kind, .. } => ControlKey::RefreshInterval(*kind),
         UiCommand::SetTheme { .. } => ControlKey::Theme,
+        UiCommand::SetGpuIcon { .. } => ControlKey::GpuIcon,
+        UiCommand::SetCpuIcon { .. } => ControlKey::CpuIcon,
+        UiCommand::SetWeatherIcon { .. } => ControlKey::WeatherIcon,
         UiCommand::SetTrayMode { .. } => ControlKey::TrayMode,
         UiCommand::SetFallbackIconMode { .. } => ControlKey::FallbackIconMode,
         UiCommand::SetStartup { .. } => ControlKey::Startup,
@@ -823,7 +829,9 @@ pub fn weather_row_state(weather: &WeatherView) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monitor_core::config::{Config, PlaceSource, Theme};
+    use monitor_core::config::{
+        Config, CpuIconChoice, GpuIconChoice, PlaceSource, Theme, WeatherIconChoice,
+    };
     use monitor_core::domain::{IconKind, PlacementMode, WeatherIcon};
     use monitor_core::ui_ipc::{AttributionLink, HelperStatus, ReadingsView, UiErrorCode};
 
@@ -1428,6 +1436,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["28°", "45°"]
         );
+    }
+
+    #[test]
+    fn icon_commands_use_their_own_pending_keys() {
+        let mut vm = ViewModel::new(None, 0);
+        let cases = [
+            (
+                UiCommand::SetGpuIcon {
+                    icon: GpuIconChoice::Fan,
+                },
+                ControlKey::GpuIcon,
+            ),
+            (
+                UiCommand::SetCpuIcon {
+                    icon: CpuIconChoice::Circuit,
+                },
+                ControlKey::CpuIcon,
+            ),
+            (
+                UiCommand::SetWeatherIcon {
+                    mode: WeatherIconChoice::None,
+                },
+                ControlKey::WeatherIcon,
+            ),
+        ];
+        for (index, (command, key)) in cases.into_iter().enumerate() {
+            let id = index as u64 + 1;
+            assert_eq!(control_key(&command), key);
+            vm.note_command_sent(id, command, 0);
+            assert!(vm.is_pending(&key));
+            assert!(!vm.is_pending(&ControlKey::GpuIcon) || key == ControlKey::GpuIcon);
+            assert!(!vm.is_pending(&ControlKey::CpuIcon) || key == ControlKey::CpuIcon);
+            assert!(!vm.is_pending(&ControlKey::WeatherIcon) || key == ControlKey::WeatherIcon);
+            assert!(!vm.is_pending(&ControlKey::Theme));
+            vm.note_command_result(id, Ok(UiValue::None), 10);
+            assert!(!vm.is_pending(&key));
+        }
     }
 
     #[test]

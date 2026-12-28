@@ -1200,10 +1200,13 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Duration;
 
-    use monitor_core::config::{FallbackIconMode, Place, PlaceSource, RefreshKind, Theme};
+    use monitor_core::config::{
+        CpuIconChoice, FallbackIconMode, GpuIconChoice, Place, PlaceSource, RefreshKind, Theme,
+        WeatherIconChoice,
+    };
     use monitor_core::config_store::StoreError;
     use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
-    use monitor_core::domain::{IndicatorKind, IndicatorState, UnavailableReason};
+    use monitor_core::domain::{IconKind, IndicatorKind, IndicatorState, UnavailableReason};
     use monitor_core::sensors::SensorUpdate;
     use monitor_core::ui_ipc::{HelperStatus, UiClientMessage, UiCommand, UiValue};
 
@@ -3388,5 +3391,76 @@ mod tests {
             ports.saves[0].1.tray.fallback_icon_mode,
             FallbackIconMode::Single
         );
+    }
+
+    #[test]
+    fn icon_choice_commands_are_accepted_saved_and_published() {
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        let steps = [
+            (
+                UiCommand::SetGpuIcon {
+                    icon: GpuIconChoice::Fan,
+                },
+                0usize,
+                IconKind::GpuFan,
+            ),
+            (
+                UiCommand::SetCpuIcon {
+                    icon: CpuIconChoice::Circuit,
+                },
+                1usize,
+                IconKind::CpuCircuit,
+            ),
+            (
+                UiCommand::SetWeatherIcon {
+                    mode: WeatherIconChoice::None,
+                },
+                2usize,
+                IconKind::None,
+            ),
+        ];
+        for (index, (command, indicator_index, expected_icon)) in steps.into_iter().enumerate() {
+            let command_id = 10 + index as u64;
+            send_command(&mut coordinator, &mut ports, 1, command_id, command);
+            let (request_id, candidate) = ports
+                .saves
+                .last()
+                .cloned()
+                .expect("comando de ícone deveria salvar");
+            match index {
+                0 => assert_eq!(candidate.icons.gpu, GpuIconChoice::Fan),
+                1 => {
+                    assert_eq!(candidate.icons.gpu, GpuIconChoice::Fan);
+                    assert_eq!(candidate.icons.cpu, CpuIconChoice::Circuit);
+                }
+                _ => {
+                    assert_eq!(candidate.icons.gpu, GpuIconChoice::Fan);
+                    assert_eq!(candidate.icons.cpu, CpuIconChoice::Circuit);
+                    assert_eq!(candidate.icons.weather, WeatherIconChoice::None);
+                }
+            }
+            coordinator.handle_event(
+                BackendEvent::SaveResult {
+                    request_id,
+                    result: Ok(()),
+                },
+                &mut ports,
+            );
+            let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+                panic!("esperado Snapshot após salvar ícone");
+            };
+            assert_eq!(
+                snapshot.indicators[indicator_index].icon, expected_icon,
+                "ícone publicado no snapshot"
+            );
+            let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+                panic!("esperado CommandResult");
+            };
+            assert_eq!(id, command_id);
+            assert_eq!(result, Ok(UiValue::None));
+        }
     }
 }
