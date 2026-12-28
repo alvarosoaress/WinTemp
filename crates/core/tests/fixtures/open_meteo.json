@@ -1,0 +1,23 @@
+{
+  "latitude": -19.92,
+  "longitude": -43.94,
+  "generationtime_ms": 0.089,
+  "utc_offset_seconds": -10800,
+  "timezone": "America/Sao_Paulo",
+  "timezone_abbreviation": "GMT-3",
+  "elevation": 852.0,
+  "current_units": {
+    "time": "unixtime",
+    "interval": "seconds",
+    "temperature_2m": "°C",
+    "weather_code": "wmo code",
+    "is_day": ""
+  },
+  "current": {
+    "time": 1798413300,
+    "interval": 900,
+    "temperature_2m": 29.3,
+    "weather_code": 0,
+    "is_day": 0
+  }
+}

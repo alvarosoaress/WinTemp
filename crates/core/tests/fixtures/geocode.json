@@ -1,0 +1,50 @@
+{
+  "results": [
+    {
+      "id": 3448439,
+      "name": "São Paulo",
+      "latitude": -23.5475,
+      "longitude": -46.63611,
+      "elevation": 769.0,
+      "feature_code": "PPLA",
+      "country_code": "BR",
+      "admin1_id": 3448433,
+      "timezone": "America/Sao_Paulo",
+      "population": 10021295,
+      "country_id": 3469034,
+      "country": "Brasil",
+      "admin1": "São Paulo"
+    },
+    {
+      "id": 3388368,
+      "name": "São Paulo do Potengi",
+      "latitude": -5.8933,
+      "longitude": -35.7639,
+      "elevation": 77.0,
+      "feature_code": "PPL",
+      "country_code": "BR",
+      "admin1_id": 3396002,
+      "timezone": "America/Fortaleza",
+      "population": 16884,
+      "country_id": 3469034,
+      "country": "Brasil",
+      "admin1": "Rio Grande do Norte"
+    },
+    {
+      "id": 3665173,
+      "name": "São Paulo de Olivença",
+      "latitude": -3.3783,
+      "longitude": -68.8725,
+      "elevation": 60.0,
+      "feature_code": "PPL",
+      "country_code": "BR",
+      "admin1_id": 3665361,
+      "timezone": "America/Manaus",
+      "population": 11423,
+      "country_id": 3469034,
+      "country": "Brasil",
+      "admin1": "Amazonas"
+    }
+  ],
+  "generationtime_ms": 0.61
+}
