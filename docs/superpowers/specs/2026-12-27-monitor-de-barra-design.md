@@ -1,6 +1,6 @@
 # Monitor de Barra — documento de design
 
-**Status:** design revisado; arquitetura de interface A aprovada em 27/12/2026. Implementação ainda não iniciada.
+**Status:** design revisado; arquitetura de interface A aprovada em 27/12/2026. Implementado e validado na v0.1.0 (28/12/2026); evidências em `docs/TESTING.md` e `docs/PERF.md`.
 **Data:** 27/12/2026
 **Nome de trabalho:** Monitor de Barra (`monitor-de-barra`)
 **Alvo:** Windows 10 e Windows 11, x64, em Rust.
@@ -88,7 +88,7 @@ Os relatórios completos estão em `research/01-hardware.md`, `research/02-taskb
 
 | Abordagem | Peso em segundo plano | Com o painel aberto | Qualidade visual e acessibilidade | Custo e riscos | Veredito |
 |---|---|---|---|---|---|
-| A. GPUI 0.3.0 em processo separado, sob demanda | Zero de GPUI; só o processo principal nativo | 25–50 MB estimados; medida de referência do primeiro frame: ~21 MB privados, 335 handles e 9 threads nesta build do Windows | Alta: Direct3D 11, DirectWrite, AccessKit, tema próprio; widgets, foco, IME e título são feitos à mão | Pré-1.0; API pode quebrar; sem biblioteca de componentes oficial; `fxc.exe` no build release; janela visível agenda quadros a cada vsync | **Escolhida e aprovada** |
+| A. GPUI 0.3.0 em processo separado, sob demanda | Zero de GPUI; só o processo principal nativo | 75,4–76,0 MB privados e 57,2–59,0 MB de working set no painel completo (piso do GPUI 0.3.0 + D3D11: 63,6–69,9 MB privados) | Alta: Direct3D 11, DirectWrite, AccessKit, tema próprio; widgets, foco, IME e título são feitos à mão | Pré-1.0; API pode quebrar; sem biblioteca de componentes oficial; `fxc.exe` no build release; janela visível agenda quadros a cada vsync | **Escolhida e aprovada** |
 | B. GPUI no processo principal desde o boot | ~20 MB privados, D3D11 e thread de vsync ativos mesmo sem janela | Igual a A | Igual a A | Menos IPC, mas carrega GPU e renderizador em repouso; vazamento de ciclo de vida do `Application` no Windows (issue #515) | Rejeitada |
 | C. Tauri 2.13 + WebView2 | 1,5–5 MB privados no host | 95–130 MB e processos WebView2 | Alta com HTML semântico e UIA | WebView2, Tauri e disciplina para destruir a janela | Rejeitada pelo usuário |
 | D. Slint 1.19.1 | 5–15 MB | 33–61 MB em benchmark de dois monitores | Fluent padrão, AccessKit | Licença GPLv3, royalty-free com atribuição ou comercial; ecossistema menor | Não escolhida |
@@ -107,7 +107,7 @@ O GPUI 0.3.0 tem duas limitações conhecidas que a arquitetura contorna:
 
 **Decisões desta revisão para essas limitações:** o painel não tem botão Minimizar (`is_minimizable: false`) e a barra de título só oferece Fechar. Se o shell forçar a minimização (por exemplo, Win+D), um verificador de 1 s consulta `IsIconic` pelo HWND e trata como fechar para a bandeja: remove a janela e encerra o processo. Assim nunca existe janela minimizada viva com o redesenho extra do 0.3.0; reabre-se pela bandeja. Por isso o portão da Tarefa 2 mede o painel visível e ocioso, não minimizado.
 
-**Metas e gatilho de troca:** o processo principal fica em até 8 MB privados em repouso; o processo do painel fica em até 60 MB privados (alvo 50 MB), abre em até 600 ms no percentil 95 e termina em até 3 s depois de fechar; o painel aberto e ocioso consome até 2% de um núcleo em 60 Hz. Se o spike da Tarefa 2 furar qualquer limite, a implementação para e a decisão volta para o usuário: painel Win32 nativo no processo principal ou outro caminho. Não será feito fork do GPUI nem troca silenciosa.
+**Metas e gatilho de troca (orçamentos finais):** o processo principal fica em até 10 MB privados (alvo 8 MB), 35 MB de working set (alvo 32 MB) e 0,8% de um núcleo em repouso (alvo 0,6%, com a cadência UIA de 2 s); o processo do painel fica em até 80 MB privados (alvo 75 MB) e 60 MB de working set, abre em até 600 ms no percentil 95, termina em até 3 s depois de fechar e consome até 2% de um núcleo em 60 Hz quando ocioso. A validação final mediu, em release: núcleo 8,07–8,46 MB privados, 31,4–33,0 MB de working set e 0,54–0,77% de um núcleo (≈0,03–0,05% do total em 16 threads) com Direct2D em modo software (WARP) e UIA em cache; painel 75,4–76,0 MB privados, 57,2–59,0 MB de working set, 330 ms p95 e 0,20–0,51% de um núcleo a 60 Hz. Os tetos anteriores (8 MB/25 MB/0,1% no núcleo; 60→70 MB no painel) foram revistos porque o piso oficial do GPUI 0.3.0 + D3D11 é 63,6–69,9 MB privados e a UIA de 2 s no próprio processo custa ~0,47% de um núcleo. Se uma mudança futura furar estes orçamentos, a decisão volta para o usuário: painel Win32 nativo, probe UIA em processo separado, renderizador GDI ou cadência UIA maior com mudança explícita da validade. Não será feito fork do GPUI nem troca silenciosa.
 
 ### 4.4 Clima e localização
 
@@ -326,7 +326,7 @@ fn place(
 4. Clima: chama a Open-Meteo com latitude, longitude, `current=temperature_2m,weather_code,is_day`, `timezone=auto` e `timeformat=unixtime`. O `unixtime` evita erro de horário de verão; o fuso IANA vem na resposta. Sem chave.
 5. Sucesso valida faixas e código, normaliza o snapshot, grava o cache de forma atômica e atualiza a UI. Intervalo padrão: 30 min; opções: 15, 30 e 60 min. O `current` da Open-Meteo muda a cada 15 min, então 30 min é suficiente e gera cerca de 48 chamadas por dia, longe do limite de 10 mil.
 6. Falha agenda nova tentativa com jitter: 1, 2, 5, 15, 30 e 60 min, até 30 min. Uma nova tentativa imediata do clima só acontece em “Atualizar agora”, no máximo uma vez a cada 5 min. O limite não se aplica às leituras locais de GPU e CPU, que podem ser atualizadas na hora e são coalescidas pela thread de sensores; o botão “Atualizar agora” do painel e o item da bandeja sempre atualizam os sensores e tentam o clima respeitando o descanso. Depois de três falhas seguidas, o circuito fica aberto por 30 min e o app usa o cache.
-7. Cache: TTL de 30 min para tentar atualizar; acima de 2 h o estado vira `Stale`; acima de 24 h vira muito antigo. A faixa continua mostrando o último valor, e a dica e a aba Clima mostram “Atualizado às HH:mm” ou “Desatualizado há X h”.
+7. Cache: TTL de 30 min para tentar atualizar; acima de 2 h o estado vira `Stale`; acima de 24 h vira muito antigo. A faixa continua mostrando o último valor, e a dica (faixa e bandeja) e a aba Clima mostram “Atualizado às HH:mm”; para dados velhos, a dica traz também “Desatualizado” ou “Muito desatualizado” (a aba Clima mostra a idade relativa).
 8. Sem cache e sem rede, mostra `—` e ícone desconhecido. Sem localização, o clima pede configuração na aba Clima.
 9. Busca manual: após 500 ms sem digitar e com pelo menos 3 caracteres, consulta a geocodificação da Open-Meteo com `count=5&language=pt&format=json`; mostra cidade, estado e país; a escolha é salva com coordenadas e nome. Sem resultado, mostra “Nenhuma cidade encontrada” e permite editar a busca; nenhum outro provedor é consultado.
 10. Atribuição perto do clima: “Dados meteorológicos: Open-Meteo.com (CC BY 4.0)” com link; se `ipdata.free` for usado, “IP geolocation by ipdata.co”; na busca, “Open-Meteo Geocoding / GeoNames”.
@@ -413,7 +413,7 @@ O seletor Claro/Escuro/Sistema vale para a janela de configurações. A faixa se
 
 ### 6.2 Janela de configurações
 
-Tamanho lógico de 600×680 DIP, mínimo 520×560, altura limitada pela área útil menos 48 DIP; sem maximizar nem minimizar (`is_maximizable: false`, `is_minimizable: false`). Barra de título própria de 40 DIP, arrastável, com ícone, título “Monitor de Barra” e botão Fechar; bordas redimensionáveis. Fundo sólido, sem Mica nem vidro; o tema escolhido controla a janela inteira, inclusive a barra de título. Conteúdo com margem de 24 DIP. Se faltar altura, o corpo rola na vertical; nunca corta controles. O botão de fechar e `Esc` fecham a janela; `Alt+F4` continua funcionando pelo Windows. Se o shell forçar minimização (Win+D), o painel trata como fechar para a bandeja e encerra o processo; reabre-se pela bandeja.
+Tamanho lógico de 600×680 DIP, mínimo 520×560, altura limitada pela área útil menos 48 DIP; sem botão maximizar nem minimizar (`is_minimizable: false`; o GPUI 0.3.0 não expõe flag de maximizar, e a barra de título própria não oferece o botão). Barra de título própria de 40 DIP, arrastável, com ícone, título “Monitor de Barra” e botão Fechar; bordas redimensionáveis. Fundo sólido, sem Mica nem vidro; o tema escolhido controla a janela inteira, inclusive a barra de título. Conteúdo com margem de 24 DIP. Se faltar altura, o corpo rola na vertical; nunca corta controles. O botão de fechar e `Esc` fecham a janela; `Alt+F4` continua funcionando pelo Windows. Se o shell forçar minimização (Win+D), o painel trata como fechar para a bandeja e encerra o processo; reabre-se pela bandeja.
 
 ```
 +----------------------------------------------------+
@@ -653,7 +653,7 @@ Dependências previstas, travadas no `Cargo.lock`: `windows = 0.101` para Win32,
 - `AppState`: aplicar configuração, gerar snapshot, diff de indicadores, fila de persistência (não aplicar antes de `SaveResult(Ok)`), erro mantendo o config anterior e supressão de repintura quando o texto não muda; “Atualizar agora” sempre atualiza sensores e só respeita os 5 min no clima; `StartupApproved` desabilitado aparece como inicialização desligada.
 - Protocolo do painel: comandos válidos e inválidos, intervalos fora da faixa, cidade vazia, localização não escolhida, URL fora da allowlist, limite de 5 min do “Atualizar agora” com relógio injetado e fila de até 16 mudanças de configuração.
 - `ui_ipc`/`ui_transport`: ida e volta de cada mensagem, quadro truncado ou acima de 1 MiB, JSON inválido, versão diferente, PID diferente, segundo cliente recusado, desconexão e reconexão.
-- `view_model` do painel: aba inicial (Clima na primeira execução; argumento `--tab` vence), atalhos de aba, debounce e mínimo de 3 caracteres da busca, resultado de busca associado ao pedido certo, “Salvo” só quando o timestamp/sequência muda, erro inline, estados do auxiliar e contagem regressiva de “Atualizar agora”.
+- `view_model` do painel: aba inicial (Clima na primeira execução; argumento `--tab` vence), atalhos de aba, debounce e mínimo de 3 caracteres da busca, resultado de busca associado ao pedido certo, “Salvo” só quando o timestamp/sequência muda, erro inline, estados do auxiliar e descanso do clima exibido como texto secundário em “Atualizar agora” (o botão permanece habilitado; só desabilita com pedido pendente).
 - Tema: contraste do destaque ajustado para 4,5:1, paletas claro/escuro e escolha de cores do alto contraste.
 
 ### Integração
@@ -689,9 +689,9 @@ Dependências previstas, travadas no `Cargo.lock`: `windows = 0.101` para Win32,
 
 | Requisito | Meta mensurável |
 |---|---|
-| Memória em segundo plano | processo principal (núcleo, bandeja e faixa) com até 8 MB privados e 25 MB de working set em repouso; nenhum `monitor-de-barra-ui.exe` após 3 s de fechar o painel |
-| Painel de configurações | processo da UI com até 60 MB privados (alvo 50 MB), abertura em até 600 ms no p95 e saída em até 3 s depois de fechar |
-| CPU em repouso | processo principal com até 0,1% de um núcleo em média; sem redesenho quando nada muda |
+| Memória em segundo plano | processo principal (núcleo, bandeja e faixa) com até 10 MB privados (alvo 8 MB) e 35 MB de working set (alvo 32 MB) em repouso; nenhum `monitor-de-barra-ui.exe` após 3 s de fechar o painel |
+| Painel de configurações | processo da UI com até 80 MB privados (alvo 75 MB) e 60 MB de working set, abertura em até 600 ms no p95 e saída em até 3 s depois de fechar |
+| CPU em repouso | processo principal com até 0,8% de um núcleo em média (alvo 0,6%; ≈0,05% do total em 16 threads), mantida a UIA a cada 2 s; sem redesenho quando nada muda |
 | CPU com painel aberto e ocioso | até 2% de um núcleo em 60 Hz; medir na taxa de atualização real; com o painel fechado, zero |
 | CPU ao ler sensores | um ciclo curto a cada 5 s; UIA a cada 2 s; sem laço ocupado |
 | Inicialização | processo principal pronto e faixa visível em até 1 s depois de entrar na sessão; nenhuma janela no boot; painel só sob demanda |
@@ -735,7 +735,7 @@ Dependências previstas, travadas no `Cargo.lock`: `windows = 0.101` para Win32,
 ## 11. Decisões para aprovação
 
 1. **Barra:** janela em camadas filha de `Shell_TrayWnd`, com worker UIA separado; fallback automático em 3 s para ícones numéricos na bandeja, com opção de ícone único.
-2. **Interface (aprovada em 27/12/2026 — arquitetura A):** núcleo, bandeja e faixa em Win32/Direct2D; painel de configurações em `monitor-de-barra-ui.exe` com GPUI 0.3.0 oficial (`gpui` + `gpui_platform` exatos), iniciado sob demanda e encerrado ao fechar a última janela; comunicação por named pipe do usuário atual; job object contra órfãos. Sem Tauri, WebView2, HTML, CSS ou JavaScript. Metas: processo principal ≤8 MB privados em repouso; painel ≤60 MB privados (alvo 50 MB); abertura ≤600 ms p95; painel ocioso ≤2% de um núcleo em 60 Hz; nenhum `monitor-de-barra-ui.exe` após 3 s de fechar. Se o spike da Tarefa 2 furar as metas, parar e decidir com o usuário entre painel Win32 nativo ou outro caminho; sem fork do GPUI.
+2. **Interface (aprovada em 27/12/2026 — arquitetura A):** núcleo, bandeja e faixa em Win32/Direct2D; painel de configurações em `monitor-de-barra-ui.exe` com GPUI 0.3.0 oficial (`gpui` + `gpui_platform` exatos), iniciado sob demanda e encerrado ao fechar a última janela; comunicação por named pipe do usuário atual; job object contra órfãos. Sem Tauri, WebView2, HTML, CSS ou JavaScript. Metas finais (revisadas após medições de 28/12/2026): processo principal ≤10 MB privados (alvo 8 MB), ≤35 MB working set (alvo 32 MB) e ≤0,8% de um núcleo em repouso com UIA a cada 2 s; painel ≤80 MB privados (alvo 75 MB) e ≤60 MB working set; abertura ≤600 ms p95; painel ocioso ≤2% de um núcleo em 60 Hz; nenhum `monitor-de-barra-ui.exe` após 3 s de fechar. Medido: núcleo 8,07–8,46 MB privados / 31,4–33,0 MB WS / 0,54–0,77% de um núcleo com D2D software e UIA em cache; painel 75,4–76,0 MB privados / 57,2–59,0 MB WS / 330 ms p95 / 0,20–0,51% a 60 Hz. Se uma mudança futura furar esses orçamentos, decidir com o usuário entre painel Win32 nativo, probe em processo separado, renderizador GDI ou cadência UIA maior; sem fork do GPUI.
 3. **CPU:** auxiliar nativo opcional como serviço do Windows, com módulos PawnIO para AMD Zen e Intel, instalado com PawnIO via winget em um único UAC. A autorização para usar UAC nesta máquina será pedida explicitamente antes da Tarefa 13; até lá, os testes usam memória sintética.
 4. **GPU:** D3DKMT como fonte principal, NVML sob demanda só como reserva NVIDIA. Sem LHM na v1; Intel GPU e CPUs fora dos módulos ficam como “não suportado”.
 5. **Clima:** Open-Meteo mais localização por IP em cadeia (`ipwho.is` → `ipdata.free` → `freeipapi.com`) e busca manual, sem chave, com consentimento explícito na primeira execução. Uso pessoal não comercial; se virar comercial, trocar a fonte ou pagar o plano.

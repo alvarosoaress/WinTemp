@@ -1,0 +1,9 @@
+Crate: profiling 1.0.18
+License (SPDX): MIT OR Apache-2.0
+Authors: Philip Degarmo <aclysma@gmail.com>
+Repository: https://github.com/aclysma/profiling
+Homepage: https://github.com/aclysma/profiling
+
+O pacote publicado deste crate não inclui arquivo de licença separado.
+Aplicam-se os textos canônicos completos em licenses/ (por exemplo
+licenses/MIT.txt e licenses/Apache-2.0.txt), conforme a expressão SPDX acima.

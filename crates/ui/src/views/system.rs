@@ -1,0 +1,704 @@
+//! Aba Sistema: aparência, início com o Windows, auxiliar de CPU, posição, rodapé.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, FontWeight, Role, Window, div, px, relative};
+use monitor_core::config::{FallbackIconMode, Theme, TrayMode};
+use monitor_core::domain::format_temp_full;
+use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
+
+use crate::panel_app::PanelApp;
+use crate::theme::Palette;
+use crate::view_model::{
+    Confirmation, ControlKey, HelperAction, helper_copy, is_pawnio_link, pawnio_link,
+};
+use crate::views::{body_text, card, secondary, section_title, temperature_color};
+use crate::widgets::button::{ButtonSize, ButtonVariant, button, link_button};
+use crate::widgets::segmented::{segmented_group, segmented_option};
+use crate::widgets::switch::switch;
+use crate::widgets::{FONT_FAMILY, FONT_SIZE_SECONDARY};
+
+#[allow(clippy::too_many_arguments)]
+fn segmented_card_row(
+    app: &mut PanelApp,
+    window: &Window,
+    palette: &Palette,
+    cx: &mut Context<PanelApp>,
+    label: &'static str,
+    group_label: &'static str,
+    options: Vec<(String, String, bool, UiCommand)>, // (id, label, selected, command)
+    disabled: bool,
+    focus_prefix: &'static str,
+) -> AnyElement {
+    // Cada opção recebe um FocusHandle estável por chave de dados.
+    let handles: Vec<_> = options
+        .iter()
+        .map(|(id, _, _, _)| app.handle(format!("{focus_prefix}-{id}"), cx))
+        .collect();
+    let commands: Vec<UiCommand> = options.iter().map(|(_, _, _, cmd)| cmd.clone()).collect();
+    let mut elements = Vec::with_capacity(options.len());
+    for (index, (id, text, selected, _)) in options.iter().cloned().enumerate() {
+        let handle = handles[index].clone();
+        let option = segmented_option(
+            id.clone(),
+            text,
+            selected,
+            palette,
+            Some(&handle),
+            handle.is_focused(window),
+            disabled,
+        );
+        let option = app.wire_command(option, disabled, commands[index].clone(), cx);
+        let option = app.wire_arrow_nav(
+            option,
+            disabled,
+            handles.clone(),
+            {
+                let commands = commands.clone();
+                move |this, target, cx| {
+                    this.dispatch_command(commands[target].clone(), cx);
+                }
+            },
+            cx,
+        );
+        elements.push(option);
+    }
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .flex_wrap()
+        .child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(20.0))
+                .text_color(palette.text)
+                .child(label),
+        )
+        .child(segmented_group(
+            format!("seg-{focus_prefix}"),
+            palette,
+            group_label,
+            elements,
+        ))
+        .into_any_element()
+}
+
+/// Grupo segmentado sem rótulo lateral (para opções longas).
+#[allow(clippy::too_many_arguments)]
+fn segmented_card(
+    app: &mut PanelApp,
+    window: &Window,
+    palette: &Palette,
+    cx: &mut Context<PanelApp>,
+    group_label: &'static str,
+    options: Vec<(String, String, bool, UiCommand)>,
+    disabled: bool,
+    focus_prefix: &'static str,
+) -> AnyElement {
+    let handles: Vec<_> = options
+        .iter()
+        .map(|(id, _, _, _)| app.handle(format!("{focus_prefix}-{id}"), cx))
+        .collect();
+    let commands: Vec<UiCommand> = options.iter().map(|(_, _, _, cmd)| cmd.clone()).collect();
+    let mut elements = Vec::with_capacity(options.len());
+    for (index, (id, text, selected, _)) in options.iter().cloned().enumerate() {
+        let handle = handles[index].clone();
+        let option = segmented_option(
+            id.clone(),
+            text,
+            selected,
+            palette,
+            Some(&handle),
+            handle.is_focused(window),
+            disabled,
+        );
+        let option = app.wire_command(option, disabled, commands[index].clone(), cx);
+        let option = app.wire_arrow_nav(
+            option,
+            disabled,
+            handles.clone(),
+            {
+                let commands = commands.clone();
+                move |this, target, cx| {
+                    this.dispatch_command(commands[target].clone(), cx);
+                }
+            },
+            cx,
+        );
+        elements.push(option);
+    }
+    segmented_group(
+        format!("seg-{focus_prefix}"),
+        palette,
+        group_label,
+        elements,
+    )
+    .into_any_element()
+}
+
+fn helper_section(
+    app: &mut PanelApp,
+    snapshot: &AppSnapshot,
+    window: &Window,
+    palette: &Palette,
+    cx: &mut Context<PanelApp>,
+) -> AnyElement {
+    let copy = helper_copy(&snapshot.helper);
+    let pending_helper = app.view.is_pending(&ControlKey::CpuHelper);
+    let helper_label = format!(
+        "Temperatura da CPU: {}. {}",
+        copy.temperature
+            .map(format_temp_full)
+            .unwrap_or_else(|| "Sem leitura".to_string()),
+        copy.message
+    );
+    let mut content = card(palette)
+        .id("cpu-helper-card")
+        .role(Role::Group)
+        .aria_label(helper_label)
+        .gap(px(10.0));
+
+    if let Some(temp) = copy.temperature {
+        content = content.child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_size(px(20.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(px(26.0))
+                .text_color(temperature_color(Some(temp), palette))
+                .child(format_temp_full(temp)),
+        );
+    }
+    content = content.child(body_text(copy.message.clone(), palette));
+
+    if copy.busy {
+        content = content.child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(palette.surface_secondary)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w(relative(0.38))
+                        .h_full()
+                        .rounded_full()
+                        .bg(palette.accent),
+                ),
+        );
+    }
+
+    if let Some(error) = app.view.helper_error.clone() {
+        content = content.child(
+            div()
+                .id("cpu-helper-error")
+                .role(Role::Alert)
+                .aria_label(error.clone())
+                .font_family(FONT_FAMILY)
+                .text_size(px(FONT_SIZE_SECONDARY))
+                .line_height(px(18.0))
+                .text_color(palette.danger)
+                .child(error),
+        );
+    }
+
+    match copy.action {
+        HelperAction::Activate | HelperAction::Retry => {
+            let label = copy.action_label().unwrap_or("Tentar novamente");
+            let focus = app.handle("cpu-helper-activate", cx);
+            let button = button(
+                "cpu-helper-activate",
+                label,
+                label,
+                ButtonVariant::Primary,
+                ButtonSize::Large,
+                palette,
+                Some(&focus),
+                focus.is_focused(window),
+                pending_helper,
+            );
+            let button = app.wire_command(button, pending_helper, UiCommand::ActivateCpuHelper, cx);
+            content = content.child(div().flex().child(button));
+        }
+        HelperAction::Remove => {
+            let label = copy.action_label().unwrap_or("Remover auxiliar");
+            let focus = app.handle("cpu-helper-remove", cx);
+            let remove_trigger = button(
+                "cpu-helper-remove",
+                label,
+                label,
+                ButtonVariant::Secondary,
+                ButtonSize::Normal,
+                palette,
+                Some(&focus),
+                focus.is_focused(window),
+                pending_helper,
+            );
+            let remove_trigger = app.wire_action(
+                remove_trigger,
+                pending_helper,
+                |this, cx| this.request_remove_helper(cx),
+                cx,
+            );
+            content = content.child(div().flex().child(remove_trigger));
+
+            if app.view.confirmation == Some(Confirmation::RemoveCpuHelper) {
+                let confirm_focus = app.handle("cpu-helper-confirm-remove", cx);
+                let cancel_focus = app.handle("cpu-helper-cancel-remove", cx);
+                let confirm = button(
+                    "cpu-helper-confirm-remove",
+                    "Remover",
+                    "Confirmar remoção do auxiliar de CPU",
+                    ButtonVariant::Danger,
+                    ButtonSize::Large,
+                    palette,
+                    Some(&confirm_focus),
+                    confirm_focus.is_focused(window),
+                    pending_helper,
+                );
+                let confirm = app.wire_action(
+                    confirm,
+                    pending_helper,
+                    |this, cx| this.confirm_pending(cx),
+                    cx,
+                );
+                let cancel = button(
+                    "cpu-helper-cancel-remove",
+                    "Cancelar",
+                    "Cancelar remoção do auxiliar de CPU",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Large,
+                    palette,
+                    Some(&cancel_focus),
+                    cancel_focus.is_focused(window),
+                    false,
+                );
+                let cancel =
+                    app.wire_action(cancel, false, |this, cx| this.cancel_confirmation(cx), cx);
+                let confirm_box = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(palette.danger)
+                    .bg(palette.surface.blend(palette.danger_soft()))
+                    .child(
+                        div()
+                            .font_family(FONT_FAMILY)
+                            .text_size(px(13.0))
+                            .line_height(px(18.0))
+                            .text_color(palette.text)
+                            .child("Remover o auxiliar de CPU? O PawnIO permanece instalado."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(confirm)
+                            .child(cancel),
+                    );
+                content = content.child(confirm_box);
+            }
+        }
+        HelperAction::None => {}
+    }
+
+    if let Some(link) = pawnio_link(&snapshot.attribution_links, &snapshot.helper) {
+        let key = format!("pawnio-link-{}", link.url);
+        let focus = app.handle(format!("focus-{key}"), cx);
+        let pending = app
+            .view
+            .is_pending(&ControlKey::OpenExternal(link.url.clone()));
+        let text = if link.label.to_lowercase().contains("pawnio") {
+            link.label.clone()
+        } else {
+            "Sobre o PawnIO".to_string()
+        };
+        let link_el = link_button(
+            key.clone(),
+            text,
+            palette,
+            Some(&focus),
+            focus.is_focused(window),
+            pending,
+        );
+        let link_el = app.wire_command(
+            link_el,
+            pending,
+            UiCommand::OpenExternal {
+                url: link.url.clone(),
+            },
+            cx,
+        );
+        content = content.child(div().flex().child(link_el));
+    }
+
+    content.into_any_element()
+}
+
+pub(crate) fn render(
+    app: &mut PanelApp,
+    snapshot: &AppSnapshot,
+    window: &Window,
+    palette: &Palette,
+    cx: &mut Context<PanelApp>,
+) -> AnyElement {
+    let mut sections: Vec<AnyElement> = Vec::new();
+
+    // Aparência
+    let theme_disabled = app.view.is_pending(&ControlKey::Theme);
+    let theme_options = vec![
+        (
+            "theme-light".to_string(),
+            "Claro".to_string(),
+            snapshot.config.theme == Theme::Light,
+            UiCommand::SetTheme {
+                theme: Theme::Light,
+            },
+        ),
+        (
+            "theme-dark".to_string(),
+            "Escuro".to_string(),
+            snapshot.config.theme == Theme::Dark,
+            UiCommand::SetTheme { theme: Theme::Dark },
+        ),
+        (
+            "theme-system".to_string(),
+            "Sistema".to_string(),
+            snapshot.config.theme == Theme::System,
+            UiCommand::SetTheme {
+                theme: Theme::System,
+            },
+        ),
+    ];
+    let theme_row = segmented_card_row(
+        app,
+        window,
+        palette,
+        cx,
+        "Tema da janela",
+        "Aparência",
+        theme_options,
+        theme_disabled,
+        "theme",
+    );
+    sections.push(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(8.0))
+            .child(section_title("Aparência", palette))
+            .child(card(palette).child(theme_row))
+            .into_any_element(),
+    );
+
+    // Inicialização
+    let startup_disabled = app.view.is_pending(&ControlKey::Startup);
+    let startup_focus = app.handle("startup-switch", cx);
+    let startup = switch(
+        "startup-switch",
+        "Iniciar com o Windows",
+        snapshot.startup_effective,
+        palette,
+        Some(&startup_focus),
+        startup_focus.is_focused(window),
+        startup_disabled,
+    );
+    let startup = app
+        .wire_command(
+            startup,
+            startup_disabled,
+            UiCommand::SetStartup {
+                enabled: !snapshot.startup_effective,
+            },
+            cx,
+        )
+        .aria_description("Abre em segundo plano, sem janela.");
+    sections.push(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(8.0))
+            .child(section_title("Inicialização", palette))
+            .child(
+                card(palette).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_FAMILY)
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_height(px(20.0))
+                                        .text_color(palette.text)
+                                        .child("Iniciar com o Windows"),
+                                )
+                                .child(secondary("Abre em segundo plano, sem janela.", palette)),
+                        )
+                        .child(startup),
+                ),
+            )
+            .into_any_element(),
+    );
+
+    // Temperatura da CPU
+    sections.push(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(8.0))
+            .child(section_title("Temperatura da CPU", palette))
+            .child(helper_section(app, snapshot, window, palette, cx))
+            .into_any_element(),
+    );
+
+    // Posição dos indicadores
+    let tray_disabled = app.view.is_pending(&ControlKey::TrayMode);
+    let tray_options = vec![
+        (
+            "tray-taskbar".to_string(),
+            "Na barra de tarefas".to_string(),
+            snapshot.config.tray.mode == TrayMode::TaskbarPreferred,
+            UiCommand::SetTrayMode {
+                mode: TrayMode::TaskbarPreferred,
+            },
+        ),
+        (
+            "tray-only".to_string(),
+            "Ícones da bandeja".to_string(),
+            snapshot.config.tray.mode == TrayMode::TrayOnly,
+            UiCommand::SetTrayMode {
+                mode: TrayMode::TrayOnly,
+            },
+        ),
+    ];
+    let tray_group = segmented_card(
+        app,
+        window,
+        palette,
+        cx,
+        "Posição dos indicadores",
+        tray_options,
+        tray_disabled,
+        "tray",
+    );
+
+    let fallback_disabled = app.view.is_pending(&ControlKey::FallbackIconMode);
+    let fallback_options = vec![
+        (
+            "fallback-numeric".to_string(),
+            "Ícones numéricos".to_string(),
+            snapshot.config.tray.fallback_icon_mode == FallbackIconMode::Numeric,
+            UiCommand::SetFallbackIconMode {
+                mode: FallbackIconMode::Numeric,
+            },
+        ),
+        (
+            "fallback-single".to_string(),
+            "Ícone único".to_string(),
+            snapshot.config.tray.fallback_icon_mode == FallbackIconMode::Single,
+            UiCommand::SetFallbackIconMode {
+                mode: FallbackIconMode::Single,
+            },
+        ),
+    ];
+    let fallback_group = segmented_card(
+        app,
+        window,
+        palette,
+        cx,
+        "Ícones de fallback",
+        fallback_options,
+        fallback_disabled,
+        "fallback",
+    );
+
+    sections.push(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(8.0))
+            .child(section_title("Posição dos indicadores", palette))
+            .child(
+                card(palette)
+                    .gap(px(12.0))
+                    .child(tray_group)
+                    .child(div().h(px(1.0)).w_full().bg(palette.border))
+                    .child(div().flex().flex_col().gap(px(6.0)).child(secondary(
+                        "Se a barra não tiver espaço:",
+                        palette,
+                    )).child(fallback_group))
+                    .child(secondary(
+                        "No Windows 11, os ícones novos ficam no menu ^ da bandeja até você mostrá-los nas configurações do Windows.",
+                        palette,
+                    )),
+            )
+            .into_any_element(),
+    );
+
+    // Rodapé
+    let logs_disabled = app.view.is_pending(&ControlKey::OpenLogs);
+    let logs_focus = app.handle("open-logs", cx);
+    let privacy_focus = app.handle("privacy-toggle", cx);
+    let logs_button = button(
+        "open-logs",
+        "Abrir logs",
+        "Abrir logs",
+        ButtonVariant::Ghost,
+        ButtonSize::Small,
+        palette,
+        Some(&logs_focus),
+        logs_focus.is_focused(window),
+        logs_disabled,
+    );
+    let logs_button = app.wire_command(logs_button, logs_disabled, UiCommand::OpenLogs, cx);
+
+    let privacy_button = button(
+        "privacy-toggle",
+        "Privacidade",
+        "Privacidade",
+        ButtonVariant::Ghost,
+        ButtonSize::Small,
+        palette,
+        Some(&privacy_focus),
+        privacy_focus.is_focused(window),
+        false,
+    );
+    let privacy_button = app.wire_action(
+        privacy_button,
+        false,
+        |this, cx| {
+            this.show_privacy = !this.show_privacy;
+            cx.notify();
+        },
+        cx,
+    );
+
+    let mut footer = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .pt(px(6.0))
+        .border_t_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(secondary(
+                    format!("Monitor de Barra {}", snapshot.version),
+                    palette,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(privacy_button)
+                        .child(logs_button),
+                ),
+        );
+
+    if app.show_privacy {
+        const PRIVACY_TEXT: &str = "O Monitor de Barra não coleta telemetria. A localização por IP só é consultada depois que você escolhe “Detectar por IP”, e o provedor vê seu IP; a localização é aproximada. O clima usa a Open-Meteo e a busca de cidades usa Open-Meteo Geocoding/GeoNames.";
+        footer = footer.child(
+            div()
+                .id("privacy-text")
+                .role(Role::Label)
+                .aria_label(PRIVACY_TEXT)
+                .w_full()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.surface)
+                .font_family(FONT_FAMILY)
+                .text_size(px(FONT_SIZE_SECONDARY))
+                .line_height(px(18.0))
+                .text_color(palette.text_secondary)
+                .child(PRIVACY_TEXT),
+        );
+    }
+
+    // O link do PawnIO, quando presente no snapshot, pertence ao cartão da CPU.
+    let attribution_links: Vec<AnyElement> = snapshot
+        .attribution_links
+        .iter()
+        .filter(|link| !is_pawnio_link(link))
+        .map(|link| {
+            let id = format!("system-link-{}", link.url);
+            let focus = app.handle(format!("focus-{id}"), cx);
+            let pending = app
+                .view
+                .is_pending(&ControlKey::OpenExternal(link.url.clone()));
+            let el = link_button(
+                id,
+                link.label.clone(),
+                palette,
+                Some(&focus),
+                focus.is_focused(window),
+                pending,
+            );
+            app.wire_command(
+                el,
+                pending,
+                UiCommand::OpenExternal {
+                    url: link.url.clone(),
+                },
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+
+    footer = footer.child(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.0))
+            .children(attribution_links),
+    );
+
+    sections.push(footer.into_any_element());
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(20.0))
+        .children(sections)
+        .into_any_element()
+}

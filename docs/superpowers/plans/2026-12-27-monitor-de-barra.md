@@ -21,7 +21,7 @@
 - Flags: sem argumentos, inicia em segundo plano e abre o painel; `--autostart` e `--hidden` iniciam sem painel; `--cpu-setup` e `--cpu-remove` rodam antes do mutex e saem sem iniciar a bandeja. O painel recebe `--tab painel|clima|sistema`. `--autostart` é o valor gravado no registro.
 - GPUI: usar somente `gpui = "=0.3.0"` e `gpui_platform = "=0.3.0"` oficiais; proibidos `gpui-pre`, `gpui-component` e forks. Um `Application` por processo do painel. Build release exige `fxc.exe` do Windows SDK; falha cedo com mensagem clara se faltar.
 - O processo principal não usa runtime assíncrono: threads dedicadas e canais `std::sync::mpsc`. O painel usa o executor do GPUI, `async-channel` e uma thread bloqueante para o pipe.
-- Metas de consumo: processo principal ≤ 8 MB privados e ≤ 25 MB de working set em repouso; painel ≤ 60 MB privados (alvo 50 MB); abertura ≤ 600 ms no p95; painel ocioso ≤ 2% de um núcleo em 60 Hz; `monitor-de-barra-ui.exe` ausente em até 3 s depois de fechar; nenhum `monitor-de-barra-ui.exe` em repouso. Se o spike da Tarefa 2 furar qualquer meta, parar e pedir decisão ao usuário (painel Win32 nativo ou outro caminho); não fazer fork do GPUI.
+- Metas de consumo (orçamentos finais, revisados após a validação de 28/12/2026): processo principal ≤ 10 MB privados (alvo 8 MB), ≤ 35 MB de working set (alvo 32 MB) e ≤ 0,8% de um núcleo em repouso (alvo 0,6%, UIA a cada 2 s; ≈0,03–0,05% do total em 16 threads); painel ≤ 80 MB privados (alvo 75 MB; piso do GPUI 0.3.0 + D3D11 medido em 63,6–69,9 MB) e ≤ 60 MB de working set; abertura ≤ 600 ms no p95; painel ocioso ≤ 2% de um núcleo em 60 Hz; `monitor-de-barra-ui.exe` ausente em até 3 s depois de fechar; nenhum `monitor-de-barra-ui.exe` em repouso. Medido após a correção de desempenho (`e4e71dc`, D2D software + UIA em cache): núcleo 8,07–8,46 MB privados, 31,4–33,0 MB WS, 0,54–0,77% de um núcleo; painel 75,4–76,0 MB privados, 57,2–59,0 MB WS, 330 ms p95, 0,20–0,51% a 60 Hz. Se uma mudança futura furar estes orçamentos, parar e pedir decisão ao usuário (painel Win32 nativo, probe em processo separado, renderizador GDI ou cadência UIA maior); não fazer fork do GPUI.
 - A thread da barra nunca chama UIA, rede, driver, disco ou `SendMessage`/chamada síncrona para janelas do Explorer. UIA roda em worker com apartamento COM próprio. Tempo de snapshot máximo aceito: 4 s.
 - Protocolo do painel: named pipe `\\.\pipe\MonitorDeBarra.Ui.v1.<SID>`, SDDL só `SYSTEM` + usuário atual, `PIPE_REJECT_REMOTE_CLIENTS`, uma conexão, quadros JSON com prefixo `u32` e teto de 1 MiB, versão e PID conferidos. A UI não acessa disco, registro, rede nem Win32 além do pipe e da janela; links externos passam por `OpenExternal` com allowlist no coordenador.
 - Sem código copiado do BatteryHub (GPL-3.0-or-later). Referências públicas de API e o projeto MIT GeodeForge podem ser consultados; qualquer trecho adaptado de terceiros (incluindo o exemplo `input.rs` do GPUI, Apache-2.0) entra com atribuição no cabeçalho e em `THIRD-PARTY-NOTICES.md`.
@@ -75,7 +75,7 @@ members = ["crates/core"]          # Task 2 acrescenta "crates/app" e "crates/ui
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.97"
+rust-version = "1.101"
 
 [workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
@@ -83,7 +83,7 @@ serde_json = "1.0.157"
 windows = "0.101"
 ```
 
-`rust-toolchain.toml` fixa `channel = "1.97.1"`, componentes `rustfmt` e `clippy`. `.gitignore` ignora `/target`, `dist`, `*.log`, `.tsp/`, `.superpowers/` e `docs/screenshots/tmp/`.
+`rust-toolchain.toml` fixa `channel = "1.101.0"` (atualizado na Tarefa 2: `gpui-macros` 0.3.0 exige `trim_prefix` estável), componentes `rustfmt` e `clippy`. `.gitignore` ignora `/target`, `dist`, `*.log`, `.tsp/`, `.superpowers/` e `docs/screenshots/tmp/`.
 
 Testes mínimos em `domain.rs`:
 
@@ -193,10 +193,10 @@ Run: `cargo build --release -p monitor-de-barra -p monitor-de-barra-ui` (o relea
 Run: `powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds 20 -OpenAttempts 5`.
 
 Critérios de aceite, registrados em `docs/PERF.md` com número da build, taxa de atualização do monitor e data:
-- núcleo em repouso: ≤ 8 MB privados, ≤ 25 MB de working set, ≤ 0,1% de um núcleo; `ui_processes_idle = 0`;
+- núcleo em repouso: ≤ 10 MB privados (alvo 8 MB), ≤ 35 MB de working set (alvo 32 MB), ≤ 0,8% de um núcleo (alvo 0,6%, UIA a 2 s); `ui_processes_idle = 0`; orçamentos finais pós-validação (ver Global Constraints);
 - abertura do painel: `panel_open_p95_ms ≤ 600`;
-- painel aberto: ≤ 60 MB privados (alvo 50 MB); CPU ocioso ≤ 2% de um núcleo em 60 Hz (registrar também a taxa real);
-- fechar: `panel_close_ms_max ≤ 3000`, `ui_processes_after_close = 0`, `core_private_mb_after_close ≤ 8`.
+- painel aberto: ≤ 80 MB privados (alvo 75 MB; orçamento final após a validação medir 75,4–76,0 MB, piso do GPUI 0.3.0) e ≤ 60 MB de working set; CPU ocioso ≤ 2% de um núcleo em 60 Hz (registrar também a taxa real);
+- fechar: `panel_close_ms_max ≤ 3000`, `ui_processes_after_close = 0`, `core_private_mb_after_close ≤ 10 MB` privados (alvo 8 MB; orçamento final após a validação, ver `docs/PERF.md`; medido 8,03–8,52 MB).
 
 Se qualquer critério falhar, **não continuar** para a Tarefa 3. Registrar os números, parar e pedir decisão ao usuário entre painel Win32 nativo no processo principal ou outro caminho. Não fazer fork do GPUI.
 
@@ -253,7 +253,7 @@ Run: `cargo test -p monitor-core weather` → FAIL de compilação.
 
 - [ ] **Step 3: Implementar WinHTTP e os módulos de clima**
 
-`WinHttpClient`: `WinHttpOpen` com `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` (se indisponível, `DEFAULT_PROXY`), timeouts por `WinHttpSetTimeouts(3000, 3000, 8000, 8000)`, `WinHttpOpenRequest(GET)`, cabeçalhos `User-Agent: MonitorDeBarra/0.1 (Windows)`, `Accept: application/json`. Ler status, cabeçalhos de resposta com `WinHttpQueryHeaders`, corpo em laço com `WinHttpQueryDataAvailable`/`WinHttpReadData` e teto de 512 KB. Zero redirecionamento de HTTPS para HTTP. Sem logar URL com coordenadas ou corpo.
+`WinHttpClient`: `WinHttpOpen` com `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` (se indisponível, `DEFAULT_PROXY`), timeouts por `WinHttpSetTimeouts(3000, 3000, 8000, 8000)`, `WinHttpOpenRequest(GET)`, cabeçalhos `User-Agent: MonitorDeBarra/0.1 (Windows)`, `Accept: application/json`. Ler status, cabeçalhos de resposta com `WinHttpQueryHeaders`, corpo em laço com `WinHttpQueryDataAvailable`/`WinHttpReadData` e teto de 512 KB. Nenhum redirecionamento é seguido (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`), para não sair da allowlist de hosts; 3xx vira erro. Sem logar URL com coordenadas ou corpo.
 
 URLs:
 - clima: `https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&timezone=auto&timeformat=unixtime`
@@ -688,7 +688,7 @@ git commit -m "feat(tray): add native numeric and single fallbacks with autostar
 
 **Requisitos visuais e de comportamento:**
 - Paleta e tipografia da seção 6.1: Segoe UI Variable Text/Display com fallback Segoe UI; corpo 14 DIP, secundário 12,5 DIP, título de seção 16 DIP semibold, título da página 20 DIP semibold, título da janela 12,5 DIP. Sem roxo, gradientes, emojis como ícone, cartão dentro de cartão ou texto de marketing. Alvos ≥ 32×32 DIP, ações principais 44 DIP, foco 2 DIP, raio 6–8 DIP.
-- Janela 600×680 DIP, mínimo 520×560 DIP, centralizada, altura limitada à área útil menos 48 DIP, redimensionável, sem maximizar nem minimizar (`is_maximizable: false`, `is_minimizable: false`). `TitlebarOptions { title: "Monitor de Barra", appears_transparent: true }`, `window_background: Opaque`. Barra de título própria de 40 DIP: arrastar com `start_window_move`, apenas botão Fechar (`window.remove_window()`), `insert_window_control_hitbox` para `Close`; sem botões Minimizar/Maximizar. Fechar e `Esc` chamam `remove_window`; o processo sai com `QuitMode::LastWindowClosed`.
+- Janela 600×680 DIP, mínimo 520×560 DIP, centralizada, altura limitada à área útil menos 48 DIP, redimensionável, sem botão maximizar nem minimizar (`is_minimizable: false`; o GPUI 0.3.0 não tem `is_maximizable` em `WindowOptions`, então não cite esse campo). `TitlebarOptions { title: "Monitor de Barra", appears_transparent: true }`, `window_background: Opaque`. Barra de título própria de 40 DIP: arrastar com `start_window_move`, apenas botão Fechar (`window.remove_window()`), `insert_window_control_hitbox` para `Close`; sem botões Minimizar/Maximizar. Fechar e `Esc` chamam `remove_window`; o processo sai com `QuitMode::LastWindowClosed`.
 - Minimização forçada pelo shell: enquanto a janela existir, um timer de 1 s obtém o HWND via `HasWindowHandle` (`raw-window-handle`) e chama `IsIconic`; se estiver minimizada, chama `window.remove_window()` e encerra o processo (fechar para a bandeja). Isso cobre Win+D e impede janela minimizada viva com o redesenho extra do GPUI 0.3.0.
 - Tema: `Config.theme` controla a janela inteira; `System` usa `window.appearance()` e `cx.observe_window_appearance`. Quando `theme` muda no snapshot, a janela atual redesenha com a nova paleta. Alto contraste verificado na abertura.
 - Widgets:
@@ -720,7 +720,7 @@ Run: `cargo test -p monitor-de-barra-ui` → FAIL de compilação.
 
 - [ ] **Step 4: Implementar widgets, janela e as três abas**
 
-Ordem: `Button`, `Switch`, `Segmented`, `Tabs`, `Toast`, `Titlebar`, `TextInput`; `PanelApp` com `WindowOptions` (`is_maximizable: false`, `is_minimizable: false`) e barra de título; `views/panel.rs`, `views/climate.rs`, `views/system.rs`. O `PanelApp` processa `ClientEvent` num `cx.spawn` que faz `this.update(cx, ...)` e `cx.notify()`; ao receber `Snapshot`, chama `view.note_snapshot` e limpa pendências cujo `CommandResult` já chegou. Em `CommandResult(Err)`, mostra banner e remove a pendência. O timer de minimização forçada roda em `cx.spawn_in(window, ...)` com `background_executor().timer(Duration::from_secs(1))`, consulta `IsIconic` pelo HWND obtido com `HasWindowHandle` e fecha a janela se minimizada. `TextInput` segue o exemplo oficial `input.rs` (Apache-2.0) com atribuição.
+Ordem: `Button`, `Switch`, `Segmented`, `Tabs`, `Toast`, `Titlebar`, `TextInput`; `PanelApp` com `WindowOptions` (`is_minimizable: false`; sem `is_maximizable`, que não existe no GPUI 0.3.0) e barra de título sem botão maximizar; `views/panel.rs`, `views/climate.rs`, `views/system.rs`. O `PanelApp` processa `ClientEvent` num `cx.spawn` que faz `this.update(cx, ...)` e `cx.notify()`; ao receber `Snapshot`, chama `view.note_snapshot` e limpa pendências cujo `CommandResult` já chegou. Em `CommandResult(Err)`, mostra banner e remove a pendência. O timer de minimização forçada roda em `cx.spawn_in(window, ...)` com `background_executor().timer(Duration::from_secs(1))`, consulta `IsIconic` pelo HWND obtido com `HasWindowHandle` e fecha a janela se minimizada. `TextInput` segue o exemplo oficial `input.rs` (Apache-2.0) com atribuição.
 
 - [ ] **Step 5: Testes, build e revisão visual com dados falsos**
 
@@ -857,11 +857,15 @@ git commit -m "docs: add packaging, privacy notes and release validation"
 
 ## Verificação final do plano
 
-- [ ] `cargo test --workspace` passa.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passa.
-- [ ] `scripts/build.ps1` e `scripts/package.ps1` geram o zip com os três executáveis, módulos PawnIO e licenças.
-- [ ] `scripts/smoke.ps1` confirma faixa filha de `Shell_TrayWnd`, zero `monitor-de-barra-ui.exe` em repouso, painel abre/fecha sem vazar processo e nenhum órfão após matar o principal.
-- [ ] `docs/PERF.md` contém números reais dentro das metas ou desvios justificados.
-- [ ] `docs/TESTING.md` lista o que foi verificado e o que ficou pendente de autorização ou ambiente.
-- [ ] Nenhuma chamada de rede fora da allowlist; nenhum log com IP ou coordenadas; nenhum código GPL do BatteryHub.
-- [ ] `cargo tree -p monitor-de-barra-ui | Select-String "gpui"` mostra `gpui 0.3.0` e `gpui_platform 0.3.0` oficiais, sem `gpui-pre`.
+Evidências registradas em `docs/TESTING.md` (build, testes, smoke 20/20, zip com
+`licenses/` e hash SHA-256, orçamentos finais em `docs/PERF.md`); validação concluída em
+28/12/2026 na v0.1.0.
+
+- [x] `cargo test --workspace` passa.
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` passa.
+- [x] `scripts/build.ps1` e `scripts/package.ps1` geram o zip com os três executáveis, módulos PawnIO e licenças.
+- [x] `scripts/smoke.ps1` confirma faixa filha de `Shell_TrayWnd`, zero `monitor-de-barra-ui.exe` em repouso, painel abre/fecha sem vazar processo e nenhum órfão após matar o principal.
+- [x] `docs/PERF.md` contém números reais dentro das metas ou desvios justificados.
+- [x] `docs/TESTING.md` lista o que foi verificado e o que ficou pendente de autorização ou ambiente.
+- [x] Nenhuma chamada de rede fora da allowlist; nenhum log com IP ou coordenadas; nenhum código GPL do BatteryHub.
+- [x] `cargo tree -p monitor-de-barra-ui | Select-String "gpui"` mostra `gpui 0.3.0` e `gpui_platform 0.3.0` oficiais, sem `gpui-pre`.

@@ -1,0 +1,9 @@
+Crate: accesskit_windows 0.34.0
+License (SPDX): MIT OR Apache-2.0
+Authors: The AccessKit contributors
+Repository: https://github.com/AccessKit/accesskit
+Homepage: 
+
+O pacote publicado deste crate não inclui arquivo de licença separado.
+Aplicam-se os textos canônicos completos em licenses/ (por exemplo
+licenses/MIT.txt e licenses/Apache-2.0.txt), conforme a expressão SPDX acima.

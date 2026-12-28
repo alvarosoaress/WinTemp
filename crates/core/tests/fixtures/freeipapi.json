@@ -1,0 +1,17 @@
+{
+  "ipVersion": 4,
+  "ipAddress": "203.0.113.10",
+  "latitude": -19.8833,
+  "longitude": -43.6667,
+  "countryName": "Brazil",
+  "countryCode": "BR",
+  "timeZone": "-03:00",
+  "zipCode": "34800-000",
+  "cityName": "Caeté",
+  "regionName": "Minas Gerais",
+  "continent": "South America",
+  "continentCode": "SA",
+  "timeZones": [
+    "America/Sao_Paulo"
+  ]
+}

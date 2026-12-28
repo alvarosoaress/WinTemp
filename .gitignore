@@ -1,0 +1,6 @@
+/target
+dist
+*.log
+.tsp/
+.superpowers/
+docs/screenshots/tmp/
