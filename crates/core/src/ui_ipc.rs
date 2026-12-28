@@ -9,7 +9,10 @@ use std::io::{Read, Write};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, FallbackIconMode, Place, RefreshKind, Theme, TrayMode};
+use crate::config::{
+    Config, CpuIconChoice, FallbackIconMode, GpuIconChoice, Place, RefreshKind, Theme, TrayMode,
+    WeatherIconChoice,
+};
 use crate::domain::{
     IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState, WeatherIcon,
 };
@@ -136,6 +139,9 @@ pub enum UiCommand {
     MoveIndicator { kind: IndicatorKind, delta: i8 },
     SetRefresh { kind: RefreshKind, value: u32 },
     SetTheme { theme: Theme },
+    SetGpuIcon { icon: GpuIconChoice },
+    SetCpuIcon { icon: CpuIconChoice },
+    SetWeatherIcon { mode: WeatherIconChoice },
     SetTrayMode { mode: TrayMode },
     SetFallbackIconMode { mode: FallbackIconMode },
     SetStartup { enabled: bool },
@@ -626,7 +632,10 @@ mod tests {
 
     #[test]
     fn full_protocol_roundtrips_every_client_and_server_message() {
-        use crate::config::{FallbackIconMode, RefreshKind, Theme, TrayMode};
+        use crate::config::{
+            CpuIconChoice, FallbackIconMode, GpuIconChoice, RefreshKind, Theme, TrayMode,
+            WeatherIconChoice,
+        };
         use crate::domain::IndicatorKind;
 
         let place = sample_place_for_tests();
@@ -648,6 +657,15 @@ mod tests {
                 value: 60,
             },
             UiCommand::SetTheme { theme: Theme::Dark },
+            UiCommand::SetGpuIcon {
+                icon: GpuIconChoice::Fan,
+            },
+            UiCommand::SetCpuIcon {
+                icon: CpuIconChoice::Circuit,
+            },
+            UiCommand::SetWeatherIcon {
+                mode: WeatherIconChoice::None,
+            },
             UiCommand::SetTrayMode {
                 mode: TrayMode::TrayOnly,
             },

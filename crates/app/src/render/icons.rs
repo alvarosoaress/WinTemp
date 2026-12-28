@@ -69,6 +69,10 @@ pub fn primitives(icon: IconKind) -> Vec<IconPrimitive> {
         IconKind::Gpu => gpu_icon(),
         IconKind::Cpu => cpu_icon(),
         IconKind::Weather(weather) => weather_icon(weather),
+        // Variantes adicionadas na Tarefa 1; os desenhos entram na Tarefa 2.
+        IconKind::GpuFan | IconKind::CpuCircuit | IconKind::Thermometer | IconKind::None => {
+            Vec::new()
+        }
     }
 }
 

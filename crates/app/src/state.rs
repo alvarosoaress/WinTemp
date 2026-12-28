@@ -3,11 +3,13 @@
 //!
 //! Este módulo não acessa Windows, rede nem disco.
 
-use monitor_core::config::{Config, ConfigError, LocationSetting, Place, PlaceSource, RefreshKind};
+use monitor_core::config::{
+    Config, ConfigError, IconConfig, LocationSetting, Place, PlaceSource, RefreshKind,
+};
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{
-    IconKind, IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState,
-    UNAVAILABLE_TEXT, UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
+    IndicatorKind, IndicatorState, IndicatorView, PlacementMode, ReadingState, UNAVAILABLE_TEXT,
+    UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
 };
 use monitor_core::ui_ipc::{
     AppSnapshot, AttributionLink, ConfigLoadStatus, HelperStatus, ReadingsView, SaveStatus,
@@ -138,9 +140,13 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
     let mut indicators = Vec::new();
     for kind in input.config.indicators.visible_in_order() {
         let indicator = match kind {
-            IndicatorKind::Gpu => sensor_indicator(IndicatorKind::Gpu, &input.readings.gpu),
-            IndicatorKind::Cpu => sensor_indicator(IndicatorKind::Cpu, &input.readings.cpu),
-            IndicatorKind::Weather => weather_indicator(input.weather),
+            IndicatorKind::Gpu => {
+                sensor_indicator(IndicatorKind::Gpu, &input.readings.gpu, input.config.icons)
+            }
+            IndicatorKind::Cpu => {
+                sensor_indicator(IndicatorKind::Cpu, &input.readings.cpu, input.config.icons)
+            }
+            IndicatorKind::Weather => weather_indicator(input.weather, input.config.icons),
         };
         indicators.push(indicator);
     }
@@ -160,12 +166,13 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
     }
 }
 
-fn sensor_indicator(kind: IndicatorKind, state: &ReadingState) -> IndicatorView {
-    let (label, icon) = match kind {
-        IndicatorKind::Gpu => ("GPU", IconKind::Gpu),
-        IndicatorKind::Cpu => ("CPU", IconKind::Cpu),
+fn sensor_indicator(kind: IndicatorKind, state: &ReadingState, icons: IconConfig) -> IndicatorView {
+    let label = match kind {
+        IndicatorKind::Gpu => "GPU",
+        IndicatorKind::Cpu => "CPU",
         IndicatorKind::Weather => unreachable!("indicador de sensor"),
     };
+    let icon = icons.indicator_icon(kind, WeatherIcon::Unknown);
     let (text, indicator_state, detail) = match state {
         ReadingState::Ok { value_c, .. } => (
             format_temp_strip(*value_c),
@@ -242,7 +249,7 @@ fn ensure_weather_freshness_note(base: String, freshness: Freshness) -> String {
     }
 }
 
-pub(crate) fn weather_indicator(view: &WeatherView) -> IndicatorView {
+pub(crate) fn weather_indicator(view: &WeatherView, icons: IconConfig) -> IndicatorView {
     let base = if !view.description.trim().is_empty() {
         view.description.trim().to_string()
     } else if !view.label.trim().is_empty() {
@@ -260,7 +267,7 @@ pub(crate) fn weather_indicator(view: &WeatherView) -> IndicatorView {
     };
     IndicatorView {
         kind: IndicatorKind::Weather,
-        icon: IconKind::Weather(view.icon),
+        icon: icons.indicator_icon(IndicatorKind::Weather, view.icon),
         text,
         detail,
         state,
@@ -314,6 +321,18 @@ pub fn validate_command(
         UiCommand::SetTheme { theme } => Ok(ConfigChange::Config(validate_candidate(
             config,
             |candidate| candidate.theme = *theme,
+        )?)),
+        UiCommand::SetGpuIcon { icon } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.icons.gpu = *icon,
+        )?)),
+        UiCommand::SetCpuIcon { icon } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.icons.cpu = *icon,
+        )?)),
+        UiCommand::SetWeatherIcon { mode } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.icons.weather = *mode,
         )?)),
         UiCommand::SetTrayMode { mode } => Ok(ConfigChange::Config(validate_candidate(
             config,
@@ -634,7 +653,10 @@ pub fn attribution_links(place: Option<&Place>, helper: &HelperStatus) -> Vec<At
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monitor_core::config::{FallbackIconMode, RefreshKind, Theme, TrayMode};
+    use monitor_core::config::{
+        CpuIconChoice, FallbackIconMode, GpuIconChoice, RefreshKind, Theme, TrayMode,
+        WeatherIconChoice,
+    };
     use monitor_core::domain::IconKind;
     use monitor_core::weather::{WEATHER_CACHE_SCHEMA, WeatherProviderId};
 
@@ -973,6 +995,73 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(single.tray.fallback_icon_mode, FallbackIconMode::Single);
+    }
+
+    #[test]
+    fn icon_commands_change_snapshot_icons_and_keep_defaults() {
+        let readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: reading_ok(52.0),
+        };
+        let weather = test_weather_view();
+        let base = Config::default();
+        let default_snapshot = snapshot_for(&base, &readings, &weather);
+        let icons: Vec<IconKind> = default_snapshot
+            .indicators
+            .iter()
+            .map(|indicator| indicator.icon)
+            .collect();
+        assert_eq!(
+            icons,
+            vec![
+                IconKind::Gpu,
+                IconKind::Cpu,
+                IconKind::Weather(WeatherIcon::ClearDay),
+            ]
+        );
+
+        let mut config = base.clone();
+        for command in [
+            UiCommand::SetGpuIcon {
+                icon: GpuIconChoice::Fan,
+            },
+            UiCommand::SetCpuIcon {
+                icon: CpuIconChoice::Circuit,
+            },
+            UiCommand::SetWeatherIcon {
+                mode: WeatherIconChoice::None,
+            },
+        ] {
+            let change = validate_command(&config, &command, 0, None).unwrap();
+            config = apply_change(config, change);
+        }
+        assert_eq!(config.icons.gpu, GpuIconChoice::Fan);
+        assert_eq!(config.icons.cpu, CpuIconChoice::Circuit);
+        assert_eq!(config.icons.weather, WeatherIconChoice::None);
+        assert_eq!(base.icons.gpu, GpuIconChoice::Card, "original intacto");
+
+        let snapshot = snapshot_for(&config, &readings, &weather);
+        let icons: Vec<IconKind> = snapshot
+            .indicators
+            .iter()
+            .map(|indicator| indicator.icon)
+            .collect();
+        assert_eq!(
+            icons,
+            vec![IconKind::GpuFan, IconKind::CpuCircuit, IconKind::None]
+        );
+
+        let mut thermal = base;
+        thermal.icons.gpu = GpuIconChoice::Thermometer;
+        thermal.icons.cpu = CpuIconChoice::Thermometer;
+        let snapshot = snapshot_for(&thermal, &readings, &weather);
+        assert_eq!(snapshot.indicators[0].icon, IconKind::Thermometer);
+        assert_eq!(snapshot.indicators[1].icon, IconKind::Thermometer);
+        assert_eq!(
+            snapshot.indicators[2].icon,
+            IconKind::Weather(WeatherIcon::ClearDay),
+            "clima padrão não muda"
+        );
     }
 
     #[test]
@@ -1694,7 +1783,7 @@ mod tests {
         let now = weather_now(28.0);
         let fresh = weather_ready(Some(&manual_place()), &now, 1_700_000_000, Freshness::Fresh);
         assert_eq!(fresh.description, "Céu limpo · 28 °C · Atualizado às 19:13");
-        let fresh_indicator = weather_indicator(&fresh);
+        let fresh_indicator = weather_indicator(&fresh, IconConfig::default());
         assert_eq!(fresh_indicator.state, IndicatorState::Ok);
         assert_eq!(fresh_indicator.detail, fresh.description);
 
@@ -1703,7 +1792,7 @@ mod tests {
             stale.description,
             "Céu limpo · 28 °C · Desatualizado · Atualizado às 19:13"
         );
-        let stale_indicator = weather_indicator(&stale);
+        let stale_indicator = weather_indicator(&stale, IconConfig::default());
         assert_eq!(stale_indicator.state, IndicatorState::Stale);
         assert!(stale_indicator.detail.contains("Desatualizado"));
         assert!(stale_indicator.detail.contains("Atualizado às 19:13"));
@@ -1718,7 +1807,7 @@ mod tests {
             very_old.description,
             "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
         );
-        let old_indicator = weather_indicator(&very_old);
+        let old_indicator = weather_indicator(&very_old, IconConfig::default());
         assert_eq!(old_indicator.state, IndicatorState::Stale);
         assert!(old_indicator.detail.contains("Muito desatualizado"));
         assert!(old_indicator.detail.contains("Atualizado às 19:13"));
@@ -1731,17 +1820,17 @@ mod tests {
         view.description = "Céu limpo · 28 °C".to_string();
         view.freshness = Freshness::Stale;
         view.state = IndicatorState::Stale;
-        let stale = weather_indicator(&view);
+        let stale = weather_indicator(&view, IconConfig::default());
         assert_eq!(stale.detail, "Céu limpo · 28 °C · Desatualizado");
 
         view.freshness = Freshness::VeryOld;
-        let old = weather_indicator(&view);
+        let old = weather_indicator(&view, IconConfig::default());
         assert_eq!(old.detail, "Céu limpo · 28 °C · Muito desatualizado");
 
         // Não duplica o marcador quando a descrição já o traz.
         view.description =
             "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13".to_string();
-        let old = weather_indicator(&view);
+        let old = weather_indicator(&view, IconConfig::default());
         assert_eq!(
             old.detail,
             "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
