@@ -58,7 +58,7 @@ Remove-Item -LiteralPath "$env:ProgramFiles\Monitor de Barra\cpu-helper" -Recurs
 - O estado e o motivo aparecem na aba Sistema (por exemplo “O driver PawnIO não foi encontrado. Instale o PawnIO e tente novamente.” ou “O serviço foi iniciado, mas não publicou uma leitura válida da CPU. Reinicie o Windows e verifique.”).
 - Leitura direta elevada: `& "$env:ProgramFiles\Monitor de Barra\cpu-helper\monitor-cputemp.exe" --once` imprime `OK <temp> <fonte>` ou `ERRO <motivo>`.
 - Serviços: `services.msc` → `MonitorDeBarraCpu`, ou Visualizador de Eventos → Logs do Windows → Sistema.
-- `setup.log` em `%LOCALAPPDATA%\MonitorDeBarra\logs` guarda só o que a CLI elevada registrou. “Abrir logs” no painel mostra apenas os logs do processo principal nessa pasta.
+- `setup.log` em `%LOCALAPPDATA%\MonitorDeBarra\logs` guarda só o que a CLI `--cpu-setup`/`--cpu-remove` registrou (inclusive tentativas sem elevação, como `error=not_admin`). “Abrir logs” no painel mostra apenas os logs do processo principal nessa pasta.
 
 ## Remover o app
 

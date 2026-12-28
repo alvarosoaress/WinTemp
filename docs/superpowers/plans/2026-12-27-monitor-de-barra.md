@@ -253,7 +253,7 @@ Run: `cargo test -p monitor-core weather` → FAIL de compilação.
 
 - [ ] **Step 3: Implementar WinHTTP e os módulos de clima**
 
-`WinHttpClient`: `WinHttpOpen` com `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` (se indisponível, `DEFAULT_PROXY`), timeouts por `WinHttpSetTimeouts(3000, 3000, 8000, 8000)`, `WinHttpOpenRequest(GET)`, cabeçalhos `User-Agent: MonitorDeBarra/0.1 (Windows)`, `Accept: application/json`. Ler status, cabeçalhos de resposta com `WinHttpQueryHeaders`, corpo em laço com `WinHttpQueryDataAvailable`/`WinHttpReadData` e teto de 512 KB. Zero redirecionamento de HTTPS para HTTP. Sem logar URL com coordenadas ou corpo.
+`WinHttpClient`: `WinHttpOpen` com `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` (se indisponível, `DEFAULT_PROXY`), timeouts por `WinHttpSetTimeouts(3000, 3000, 8000, 8000)`, `WinHttpOpenRequest(GET)`, cabeçalhos `User-Agent: MonitorDeBarra/0.1 (Windows)`, `Accept: application/json`. Ler status, cabeçalhos de resposta com `WinHttpQueryHeaders`, corpo em laço com `WinHttpQueryDataAvailable`/`WinHttpReadData` e teto de 512 KB. Nenhum redirecionamento é seguido (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`), para não sair da allowlist de hosts; 3xx vira erro. Sem logar URL com coordenadas ou corpo.
 
 URLs:
 - clima: `https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&timezone=auto&timeformat=unixtime`

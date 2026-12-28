@@ -28,7 +28,7 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0, sem avisos) |
 | `cargo test --workspace` | **377 passaram, 4 ignorados, 0 falharam** (após a rodada final de correções): `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 7; `monitor-cputemp` 16; `monitor-de-barra` lib 217; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 20; bin 0; doc-tests 0 |
 | `cargo tree -p monitor-de-barra-ui -e normal \| Select-String "gpui\|gpui_platform\|gpui-pre\|gpui-component"` | Somente `gpui v0.3.0`, `gpui-macros v0.3.0`, `gpui_platform v0.3.0`, `gpui_platform_windows v0.3.0`, `gpui_renderer_d3d11 v0.3.0`, `gpui_scheduler v0.3.0`, `gpui_shared_string v0.3.0`, `gpui_sum_tree v0.3.0`, `gpui_util v0.3.0`, `gpui_http_client v0.3.0`, `gpui_refineable`/`gpui_derive_refineable v0.3.0`; nenhum `gpui-pre` ou `gpui-component` |
-| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis, docs e `licenses/` (539 arquivos de licença de 291 crates de terceiros: 13 textos canônicos + `INDEX.md`, 516 arquivos originais e 10 `NOTICE.txt`), **559 entradas** no total; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `licenses/`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais na seção “Empacotamento final” abaixo |
+| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis, docs e `licenses/` (539 arquivos de licença de 291 crates de terceiros: 12 textos canônicos + `INDEX.md` = 13 arquivos na raiz, 516 arquivos originais e 10 `NOTICE.txt`), **559 entradas** no total; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `licenses/`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais na seção “Empacotamento final” abaixo |
 | `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1` | **PASS** (20/20 checks; ver abaixo) |
 
 O `cargo tree -p monitor-de-barra-ui --depth 1 -e normal` confirmou apenas dependências
@@ -104,8 +104,8 @@ Execuções de 20 s com 5 aberturas, uma com dados reais e config temporária
 Uma execução extra em modo real (20 s, 5 aberturas, `captured_at` 04:54:15) repetiu o
 patamar: núcleo 8,46 MB privados (pico 8,54) / 32,97 MB WS / 0,5408% de CPU; painel 75,86
 MB privados / 57,24 MB WS / 0,41% a 60 Hz; abertura p95 325,8 ms. O painel não foi
-alterado. Os orçamentos finais foram revistos pelo controlador em 28/12/2026 (sujeitos a
-confirmação do usuário): núcleo ≤ 10 MB privados/≤ 35 MB WS/≤ 0,8% de um núcleo; painel
+alterado. Os orçamentos finais foram revistos pelo controlador em 28/12/2026 e confirmados
+pelo usuário em 28/12/2026: núcleo ≤ 10 MB privados/≤ 35 MB WS/≤ 0,8% de um núcleo; painel
 ≤ 80 MB privados/≤ 60 MB WS. Os tetos antigos (8 MB/25 MB/0,1%; painel 60→70 MB) não são
 atingidos — piso oficial do GPUI 0.3.0 + D3D11 (63,6–69,9 MB), custo da UIA de 2 s
 (~0,47% de um núcleo) e D2D/WARP + UIA no núcleo. Dados e opções para limites mais
@@ -190,8 +190,8 @@ no fim desta rodada (números nesta página):
 10. **Hash do zip:** ponteiros para relatório não versionado removidos; tamanho/SHA-256
     finais na seção “Empacotamento final”.
 11. **Licenças de terceiros no pacote:** `scripts/collect-licenses.ps1` gera `licenses/`
-    (291 crates do grafo Windows, 516 arquivos originais, 10 `NOTICE.txt`, 13 textos
-    canônicos + `INDEX.md`); `package.ps1` valida e inclui a pasta; `THIRD-PARTY-NOTICES.md`
+    (291 crates do grafo Windows, 516 arquivos originais, 10 `NOTICE.txt`, 12 textos
+    canônicos + `INDEX.md` = 13 arquivos na raiz); `package.ps1` valida e inclui a pasta; `THIRD-PARTY-NOTICES.md`
     corrigido (accesskit 0.24.1/0.34.0/0.38.0, `windows` 0.61.3/0.57.0 e `async-lock`
     ausentes do grafo, 0BSD/MIT-0 incluídos, `nvml-wrapper =0.13.0` resolvido 0.13.0).
 12. **Menores:** buffer de token alinhado (`ui_transport.rs`, sem UB); retry de ícone da
@@ -566,8 +566,8 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 ## Empacotamento final
 
 - `scripts/collect-licenses.ps1` → `LICENSES OK: 291 crates, 516 arquivos copiados` (+10
-  `NOTICE.txt` para crates sem arquivo no pacote publicado; 13 textos canônicos +
-  `licenses/INDEX.md` = 539 arquivos em `licenses/`).
+  `NOTICE.txt` para crates sem arquivo no pacote publicado; 12 textos canônicos +
+  `licenses/INDEX.md` = 13 arquivos na raiz; 539 arquivos em `licenses/`).
 - `scripts/package.ps1` → **PASS**: `dist/monitor-de-barra-v0.1.0-win-x64.zip`, **559
   entradas** (20 entradas originais + 539 de `licenses/`), três executáveis na raiz,
   `pawnio/`, `licenses/` e docs atualizados.
@@ -601,5 +601,5 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 | Reinstalar sobre instalação existente / atualização de versão | **Pendente** | Sem instalador; não testado sobrescrever pasta em uso |
 | Narrador com áudio | **Pendente** | Processo iniciado e árvore UIA/AccessKit inspecionada; sem captura de áudio nesta sessão |
 | `aria-disabled` em controles desabilitados | **Limitação da pilha oficial** | GPUI 0.3.0 não expõe `aria-disabled`; comportamento funcional de desabilitado ok |
-| Orçamentos de memória/CPU | **PASS preliminar nos orçamentos finais (sujeitos a confirmação do usuário); tetos originais não atingidos** | Orçamentos finais (controlador, 28/12/2026, sujeitos a confirmação): núcleo ≤ 10 MB privados (medido 8,07–8,46 MB, incluindo a execução de confirmação 8,46/32,97), ≤ 35 MB WS (31,4–33,0 MB), ≤ 0,8% de um núcleo (0,54–0,77%); painel ≤ 80 MB privados (75,4–76,0) e ≤ 60 MB WS (57,2–59,0). Os tetos originais (8 MB/25 MB/0,1%; painel 60→70 MB) não são atingidos; opções (painel Win32, probe em processo separado, GDI, cadência UIA maior) em `docs/PERF.md`. A rodada final de correções não alterou memória/CPU de forma material (mudanças de comportamento/UI/docs; faixa com um passe de alfa por repaint) |
+| Orçamentos de memória/CPU | **PASS nos orçamentos finais confirmados pelo usuário em 28/12/2026; tetos originais não atingidos** | Orçamentos finais (controlador, 28/12/2026, confirmados pelo usuário em 28/12/2026): núcleo ≤ 10 MB privados (medido 8,07–8,46 MB, incluindo a execução de confirmação 8,46/32,97), ≤ 35 MB WS (31,4–33,0 MB), ≤ 0,8% de um núcleo (0,54–0,77%); painel ≤ 80 MB privados (75,4–76,0) e ≤ 60 MB WS (57,2–59,0). Os tetos originais (8 MB/25 MB/0,1%; painel 60→70 MB) não são atingidos; opções (painel Win32, probe em processo separado, GDI, cadência UIA maior) em `docs/PERF.md`. A rodada final de correções não alterou memória/CPU de forma material (mudanças de comportamento/UI/docs; faixa com um passe de alfa por repaint) |
 | Assinatura de código / SmartScreen | **Não aplicável nesta versão** | Binários sem assinatura; aviso do SmartScreen pode aparecer |

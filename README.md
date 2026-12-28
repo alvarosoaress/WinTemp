@@ -132,7 +132,8 @@ que o auxiliar não está instalado.
 ## Privacidade
 
 Sem telemetria ou analytics. O app grava configuração, cache do clima e, só se você usar
-a CLI elevada, `setup.log`, tudo em `%LOCALAPPDATA%\MonitorDeBarra`. A localização por IP
+a CLI `--cpu-setup`/`--cpu-remove` (com ou sem elevação), `setup.log`, tudo em
+`%LOCALAPPDATA%\MonitorDeBarra`. A localização por IP
 só é consultada após consentimento explícito e as coordenadas de IP são arredondadas para
 2 casas decimais antes de serem guardadas; o IP não é registrado em log. O painel não lê
 disco, registro nem rede: fala com o coordenador por um named pipe restrito ao usuário
@@ -159,7 +160,7 @@ atual. Lista completa de chamadas de rede e de como limpar cada dado em
   [docs/TESTING.md](docs/TESTING.md).
 - **GPUI fixado em `=0.3.0`.** O painel usa os crates oficiais `gpui` e `gpui_platform`
   0.3.0 (pré-1.0), sem forks. O processo do painel só existe enquanto a janela está aberta.
-- **Consumo (orçamentos finais preliminares, sujeitos a confirmação do usuário):** depois
+- **Consumo (orçamentos finais confirmados pelo usuário em 28/12/2026):** depois
   de trocar a faixa e a bandeja para Direct2D em modo software (WARP) e usar leitura UIA em
   cache, o processo principal mediu 8,07–8,46 MB privados (teto 10 MB, alvo 8 MB),
   31,4–33,0 MB de working set (teto 35 MB, alvo 32 MB) e 0,54–0,77% de um núcleo em repouso
