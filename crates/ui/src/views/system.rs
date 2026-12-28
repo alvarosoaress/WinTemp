@@ -154,11 +154,12 @@ struct MonitorOption {
 }
 
 fn monitor_options(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Vec<MonitorOption> {
+    let missing = monitor_missing(choice, monitors);
     let mut options = Vec::with_capacity(monitors.len() + 1);
     options.push(MonitorOption {
         key: "primary".to_string(),
         label: "Principal".to_string(),
-        selected: *choice == MonitorChoice::Primary,
+        selected: *choice == MonitorChoice::Primary || missing,
         command: UiCommand::SetMonitor {
             monitor: MonitorChoice::Primary,
         },
@@ -1221,6 +1222,20 @@ mod tests {
                 .map(|option| option.selected)
                 .collect::<Vec<_>>(),
             vec![false, false, true]
+        );
+
+        let options = monitor_options(
+            &MonitorChoice::Specific {
+                device: r"\\.\DISPLAY9".to_string(),
+            },
+            &monitors,
+        );
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![true, false, false]
         );
     }
 
