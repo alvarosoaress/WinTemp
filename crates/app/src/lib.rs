@@ -1,12 +1,16 @@
 //! Processo principal do Monitor de Barra: shell Win32 nativo, bandeja, instância única e
 //! controle do processo do painel.
 
+pub mod backend;
 pub mod control;
 pub mod platform;
 pub mod render;
+pub mod state;
 pub mod tray;
+pub mod workers;
 
 use std::fmt;
+use std::path::PathBuf;
 
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::core::PCWSTR;
@@ -61,6 +65,26 @@ impl From<PanelError> for AppError {
     fn from(error: PanelError) -> Self {
         Self::Panel(error)
     }
+}
+
+/// Pasta de dados do app (`%LOCALAPPDATA%\MonitorDeBarra`).
+///
+/// `MONITOR_DE_BARRA_CONFIG_DIR` sobrescreve a pasta (usado em testes e no modo fake).
+pub fn config_dir() -> PathBuf {
+    if let Some(value) = std::env::var_os("MONITOR_DE_BARRA_CONFIG_DIR")
+        && !value.is_empty()
+    {
+        return PathBuf::from(value);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("MonitorDeBarra")
+}
+
+/// `MONITOR_DE_BARRA_FAKE=1` liga os provedores falsos (GPU 45 °C, CPU 52 °C, clima 28 °C).
+pub fn is_fake_mode() -> bool {
+    matches!(std::env::var("MONITOR_DE_BARRA_FAKE").as_deref(), Ok("1"))
 }
 
 /// Registra uma linha no depurador (DebugView, saída de depuração do Visual Studio).

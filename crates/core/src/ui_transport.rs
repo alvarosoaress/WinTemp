@@ -544,7 +544,8 @@ mod tests {
 
     use super::*;
     use crate::ui_ipc::{
-        PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiHello, UiServerMessage, UiWelcome,
+        AppSnapshot, HelloValidation, PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiCommand,
+        UiHello, UiServerMessage, UiValue, sample_snapshot_for_tests, validate_hello,
     };
 
     fn unique_name(label: &str) -> String {
@@ -565,30 +566,33 @@ mod tests {
             let welcome: UiServerMessage = reader.read_frame().expect("read welcome");
             assert_eq!(
                 welcome,
-                UiServerMessage::Welcome(UiWelcome {
-                    protocol_version: UI_PROTOCOL_VERSION
-                })
+                UiServerMessage::Welcome {
+                    protocol_version: UI_PROTOCOL_VERSION,
+                    snapshot: sample_snapshot_for_tests(),
+                }
             );
         })
     }
 
-    fn serve_one_handshake(server: &UiServer) {
+    fn serve_one_handshake(server: &UiServer, snapshot: AppSnapshot) {
         let conn = server
             .accept_timeout(Duration::from_secs(2))
             .expect("accept client");
         let (mut reader, mut writer) = conn.split().expect("split server");
         let hello: UiClientMessage = reader.read_frame().expect("read hello");
-        match hello {
-            UiClientMessage::Hello(hello) => {
+        match validate_hello(hello, 1234) {
+            HelloValidation::Valid(hello) => {
                 assert_eq!(hello.protocol_version, UI_PROTOCOL_VERSION);
                 assert_eq!(hello.pid, 1234);
                 assert_eq!(hello.tab, Some(PanelTab::Panel));
             }
+            other => panic!("Hello válido esperado, veio {other:?}"),
         }
         writer
-            .write_frame(&UiServerMessage::Welcome(UiWelcome {
+            .write_frame(&UiServerMessage::Welcome {
                 protocol_version: UI_PROTOCOL_VERSION,
-            }))
+                snapshot,
+            })
             .expect("write welcome");
     }
 
@@ -597,7 +601,173 @@ mod tests {
         let name = unique_name("accept");
         let server = UiServer::bind_named(&name).expect("bind server");
         let client = handshake_client(name);
-        serve_one_handshake(&server);
+        serve_one_handshake(&server, sample_snapshot_for_tests());
+        client.join().expect("client thread");
+    }
+
+    #[test]
+    fn server_delivers_command_and_result() {
+        let name = unique_name("command");
+        let server = UiServer::bind_named(&name).expect("bind server");
+        let snapshot = sample_snapshot_for_tests();
+        let expected_snapshot = snapshot.clone();
+
+        let client = thread::spawn(move || {
+            let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+            let (mut reader, mut writer) = client.split().expect("split client");
+            writer
+                .write_frame(&UiClientMessage::Hello(UiHello {
+                    protocol_version: UI_PROTOCOL_VERSION,
+                    pid: 1234,
+                    tab: None,
+                }))
+                .expect("write hello");
+            let welcome: UiServerMessage = reader.read_frame().expect("read welcome");
+            assert_eq!(
+                welcome,
+                UiServerMessage::Welcome {
+                    protocol_version: UI_PROTOCOL_VERSION,
+                    snapshot: expected_snapshot.clone(),
+                }
+            );
+            let command = UiClientMessage::Command {
+                id: 7,
+                command: UiCommand::RefreshNow { kind: None },
+            };
+            writer.write_frame(&command).expect("write command");
+            let result: UiServerMessage = reader.read_frame().expect("read result");
+            let expected = UiServerMessage::CommandResult {
+                id: 7,
+                result: Ok(UiValue::Refreshed {
+                    sensors_updated: true,
+                    weather_updated: false,
+                    weather_retry_after_secs: None,
+                }),
+            };
+            assert_eq!(result, expected);
+        });
+
+        let conn = server
+            .accept_timeout(Duration::from_secs(2))
+            .expect("accept client");
+        let (mut reader, mut writer) = conn.split().expect("split server");
+        let hello: UiClientMessage = reader.read_frame().expect("read hello");
+        assert!(matches!(
+            validate_hello(hello, 1234),
+            HelloValidation::Valid(_)
+        ));
+        writer
+            .write_frame(&UiServerMessage::Welcome {
+                protocol_version: UI_PROTOCOL_VERSION,
+                snapshot,
+            })
+            .expect("write welcome");
+        let command: UiClientMessage = reader.read_frame().expect("read command");
+        assert_eq!(
+            command,
+            UiClientMessage::Command {
+                id: 7,
+                command: UiCommand::RefreshNow { kind: None },
+            }
+        );
+        writer
+            .write_frame(&UiServerMessage::CommandResult {
+                id: 7,
+                result: Ok(UiValue::Refreshed {
+                    sensors_updated: true,
+                    weather_updated: false,
+                    weather_retry_after_secs: None,
+                }),
+            })
+            .expect("write result");
+        client.join().expect("client thread");
+    }
+
+    #[test]
+    fn server_rejects_wrong_pid() {
+        let name = unique_name("wrong-pid");
+        let server = UiServer::bind_named(&name).expect("bind server");
+        let client = thread::spawn({
+            let name = name.clone();
+            move || {
+                let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+                let (mut reader, mut writer) = client.split().expect("split client");
+                writer
+                    .write_frame(&UiClientMessage::Hello(UiHello {
+                        protocol_version: UI_PROTOCOL_VERSION,
+                        pid: 999,
+                        tab: None,
+                    }))
+                    .expect("write hello");
+                let reply = reader.read_frame::<UiServerMessage>();
+                assert!(reply.is_err(), "servidor não deveria responder: {reply:?}");
+            }
+        });
+
+        let conn = server
+            .accept_timeout(Duration::from_secs(2))
+            .expect("accept client");
+        let (mut reader, writer) = conn.split().expect("split server");
+        let hello: UiClientMessage = reader.read_frame().expect("read hello");
+        assert_eq!(
+            validate_hello(hello, 1234),
+            HelloValidation::WrongPid {
+                received: 999,
+                expected: 1234
+            }
+        );
+        drop(writer);
+        drop(reader);
+        client.join().expect("client thread");
+    }
+
+    #[test]
+    fn server_rejects_wrong_protocol_version() {
+        let name = unique_name("wrong-version");
+        let server = UiServer::bind_named(&name).expect("bind server");
+        let client = thread::spawn({
+            let name = name.clone();
+            move || {
+                let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+                let (mut reader, mut writer) = client.split().expect("split client");
+                writer
+                    .write_frame(&UiClientMessage::Hello(UiHello {
+                        protocol_version: UI_PROTOCOL_VERSION + 1,
+                        pid: 1234,
+                        tab: None,
+                    }))
+                    .expect("write hello");
+                let reply: UiServerMessage = reader.read_frame().expect("read mismatch");
+                assert_eq!(
+                    reply,
+                    UiServerMessage::ProtocolMismatch {
+                        supported: UI_PROTOCOL_VERSION
+                    }
+                );
+                let after = reader.read_frame::<UiServerMessage>();
+                assert!(after.is_err(), "conexão deveria encerrar: {after:?}");
+            }
+        });
+
+        let conn = server
+            .accept_timeout(Duration::from_secs(2))
+            .expect("accept client");
+        let (mut reader, mut writer) = conn.split().expect("split server");
+        let hello: UiClientMessage = reader.read_frame().expect("read hello");
+        let validation = validate_hello(hello, 1234);
+        assert_eq!(
+            validation,
+            HelloValidation::ProtocolMismatch {
+                received: UI_PROTOCOL_VERSION + 1
+            }
+        );
+        writer
+            .write_frame(&UiServerMessage::ProtocolMismatch {
+                supported: UI_PROTOCOL_VERSION,
+            })
+            .expect("write mismatch");
+        drop(writer);
+        drop(reader);
         client.join().expect("client thread");
     }
 
@@ -630,9 +800,10 @@ mod tests {
         let (mut reader, mut writer) = conn.split().expect("split first");
         let _: UiClientMessage = reader.read_frame().expect("read first hello");
         writer
-            .write_frame(&UiServerMessage::Welcome(UiWelcome {
+            .write_frame(&UiServerMessage::Welcome {
                 protocol_version: UI_PROTOCOL_VERSION,
-            }))
+                snapshot: sample_snapshot_for_tests(),
+            })
             .expect("write first welcome");
         first_ready_rx.recv().unwrap();
 
@@ -653,7 +824,7 @@ mod tests {
         // Once the first client disconnects, a new client is accepted.
         let third_name = name.clone();
         let third = handshake_client(third_name);
-        serve_one_handshake(&server);
+        serve_one_handshake(&server, sample_snapshot_for_tests());
         third.join().expect("third client");
     }
 
@@ -663,7 +834,7 @@ mod tests {
         let server = UiServer::bind_named(&name).expect("bind server");
         for _ in 0..2 {
             let client = handshake_client(name.clone());
-            serve_one_handshake(&server);
+            serve_one_handshake(&server, sample_snapshot_for_tests());
             client.join().expect("client thread");
             thread::sleep(Duration::from_millis(50));
         }

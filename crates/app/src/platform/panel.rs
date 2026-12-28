@@ -1,8 +1,11 @@
 //! Processo do painel: job object `KILL_ON_JOB_CLOSE`, pipe do usuário, foco e encerramento.
 //!
 //! A thread de controle do painel é a única dona do job object e do processo filho. Ela recebe
-//! comandos por canal `std::sync::mpsc` (`Open(tab)` e `Shutdown`). Cada conexão aceita tem uma
-//! thread leitora que avisa quando o pipe cai.
+//! comandos por canal `std::sync::mpsc` (`Open(tab)`, `Focus` e `Shutdown`). Depois de um
+//! `Hello` válido (versão e PID do filho), ela entrega um [`UiSink`] ao coordenador por
+//! [`PanelEvent::Connected`] e não envia `Welcome`: o coordenador responde com o snapshot.
+//! A escrita no pipe roda numa thread própria, alimentada pelo `UiSink`; a leitura, em outra
+//! thread, que repassa cada comando como [`PanelEvent::Message`].
 
 use std::fmt;
 use std::mem::size_of;
@@ -14,7 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use monitor_core::ui_ipc::{
-    PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiHello, UiServerMessage, UiWelcome,
+    HelloValidation, PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiServerMessage,
+    validate_hello,
 };
 use monitor_core::ui_transport::{PipeReader, PipeWriter, UiServer};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -59,6 +63,43 @@ impl std::error::Error for PanelError {
     }
 }
 
+/// Canal de saída para uma conexão do painel.
+///
+/// `send` só enfileira a mensagem para a thread escritora; nunca bloqueia o
+/// coordenador, a bandeja ou a thread da barra.
+#[derive(Debug, Clone)]
+pub struct UiSink {
+    tx: Sender<UiServerMessage>,
+}
+
+impl UiSink {
+    pub(crate) fn from_sender(tx: Sender<UiServerMessage>) -> Self {
+        Self { tx }
+    }
+
+    /// Enfileira uma mensagem; `false` se a thread escritora já encerrou.
+    pub fn send(&self, message: UiServerMessage) -> bool {
+        self.tx.send(message).is_ok()
+    }
+}
+
+/// Eventos da conexão do painel entregues ao coordenador.
+#[derive(Debug)]
+pub enum PanelEvent {
+    Connected {
+        conn_id: u64,
+        pid: u32,
+        sink: UiSink,
+    },
+    Message {
+        conn_id: u64,
+        message: UiClientMessage,
+    },
+    Disconnected {
+        conn_id: u64,
+    },
+}
+
 /// Controlador do processo do painel sob demanda.
 pub struct PanelController {
     tx: Sender<WorkerMsg>,
@@ -69,14 +110,15 @@ impl PanelController {
     /// Cria o job object com `KILL_ON_JOB_CLOSE` e inicia a thread de controle do painel.
     ///
     /// `ui_exe` é o caminho do `monitor-de-barra-ui.exe` ao lado do executável principal.
-    pub fn start(ui_exe: &Path) -> Result<Self, PanelError> {
+    /// Eventos de conexão/mensagem/desconexão chegam por `events`.
+    pub fn start(ui_exe: &Path, events: Sender<PanelEvent>) -> Result<Self, PanelError> {
         let job = create_kill_on_close_job().map_err(PanelError::JobObject)?;
         let (tx, rx) = mpsc::channel();
         let worker_tx = tx.clone();
         let ui_exe = ui_exe.to_path_buf();
         let join = thread::Builder::new()
             .name("panel-controller".to_owned())
-            .spawn(move || panel_thread(job, ui_exe, rx, worker_tx))
+            .spawn(move || panel_thread(job, ui_exe, rx, worker_tx, events))
             .map_err(PanelError::Thread)?;
         Ok(Self {
             tx,
@@ -89,6 +131,17 @@ impl PanelController {
         if self
             .tx
             .send(WorkerMsg::Command(PanelCommand::Open(tab)))
+            .is_err()
+        {
+            crate::debug_log("painel: thread de controle já encerrada");
+        }
+    }
+
+    /// Manda `Focus` ao painel aberto; sem painel aberto não faz nada.
+    pub fn focus(&self) {
+        if self
+            .tx
+            .send(WorkerMsg::Command(PanelCommand::Focus))
             .is_err()
         {
             crate::debug_log("painel: thread de controle já encerrada");
@@ -114,13 +167,15 @@ impl Drop for PanelController {
 #[derive(Debug)]
 enum PanelCommand {
     Open(PanelTab),
+    Focus,
     Shutdown,
 }
 
 #[derive(Debug)]
 enum WorkerMsg {
     Command(PanelCommand),
-    ReaderClosed { generation: u64 },
+    ReaderClosed { conn_id: u64 },
+    WriterClosed { conn_id: u64 },
 }
 
 /// Job object fechado no drop; fechar o handle mata os processos filhos.
@@ -158,9 +213,9 @@ fn create_kill_on_close_job() -> windows::core::Result<JobHandle> {
 }
 
 struct ActivePanel {
-    generation: u64,
+    conn_id: u64,
     process: HANDLE,
-    writer: PipeWriter,
+    sink: UiSink,
 }
 
 fn panel_thread(
@@ -168,42 +223,72 @@ fn panel_thread(
     ui_exe: PathBuf,
     rx: Receiver<WorkerMsg>,
     worker_tx: Sender<WorkerMsg>,
+    events: Sender<PanelEvent>,
 ) {
     let mut active: Option<ActivePanel> = None;
-    let mut next_generation: u64 = 0;
+    let mut next_conn_id: u64 = 0;
 
     loop {
         match rx.recv() {
             Ok(WorkerMsg::Command(PanelCommand::Open(tab))) => {
-                if let Some(panel) = active.as_mut() {
-                    if panel.writer.write_frame(&UiServerMessage::Focus).is_ok() {
+                if let Some(panel) = active.as_ref() {
+                    if panel.sink.send(UiServerMessage::Focus) {
                         continue;
                     }
                     crate::debug_log("painel: falha ao enviar Focus; encerrando filho atual");
-                    cleanup_active(&mut active, job.0, CLOSE_WAIT_MS);
+                    cleanup_active(&mut active, job.0, CLOSE_WAIT_MS, &events);
                 }
 
                 match launch_panel(tab, &ui_exe, job.0) {
-                    Ok((process, reader, writer)) => {
-                        next_generation += 1;
-                        let generation = next_generation;
-                        let reader_tx = worker_tx.clone();
-                        let reader_spawn = thread::Builder::new()
-                            .name("panel-pipe-reader".to_owned())
-                            .spawn(move || reader_loop(reader, reader_tx, generation));
-                        match reader_spawn {
-                            Ok(_) => {
-                                active = Some(ActivePanel {
-                                    generation,
-                                    process,
-                                    writer,
-                                });
+                    Ok((process, pid, reader, writer)) => {
+                        next_conn_id += 1;
+                        let conn_id = next_conn_id;
+                        let (sink_tx, sink_rx) = mpsc::channel::<UiServerMessage>();
+                        let sink = UiSink::from_sender(sink_tx);
+
+                        let writer_thread_tx = worker_tx.clone();
+                        let writer_spawn = thread::Builder::new()
+                            .name("panel-pipe-writer".to_owned())
+                            .spawn(move || writer_loop(writer, sink_rx, writer_thread_tx, conn_id));
+                        match writer_spawn {
+                            Ok(handle) => drop(handle),
+                            Err(error) => {
+                                crate::debug_log(&format!(
+                                    "painel: falha ao criar thread escritora: {error}"
+                                ));
+                                terminate_and_close(process, job.0);
+                                continue;
                             }
+                        }
+
+                        // Entrega o sink ao coordenador antes de bombear quadros: assim
+                        // nenhum comando do painel chega antes de Connected.
+                        active = Some(ActivePanel {
+                            conn_id,
+                            process,
+                            sink: sink.clone(),
+                        });
+                        let connected = events.send(PanelEvent::Connected { conn_id, pid, sink });
+
+                        let reader_thread_tx = worker_tx.clone();
+                        let reader_events = events.clone();
+                        let reader_spawn = if connected.is_ok() {
+                            thread::Builder::new()
+                                .name("panel-pipe-reader".to_owned())
+                                .spawn(move || {
+                                    reader_loop(reader, reader_thread_tx, reader_events, conn_id)
+                                })
+                        } else {
+                            crate::debug_log("painel: coordenador ausente ao conectar");
+                            Err(std::io::Error::other("coordenador ausente"))
+                        };
+                        match reader_spawn {
+                            Ok(handle) => drop(handle),
                             Err(error) => {
                                 crate::debug_log(&format!(
                                     "painel: falha ao criar thread leitora: {error}"
                                 ));
-                                terminate_and_close(process, job.0);
+                                cleanup_active(&mut active, job.0, CLOSE_WAIT_MS, &events);
                             }
                         }
                     }
@@ -212,37 +297,53 @@ fn panel_thread(
                     }
                 }
             }
-            Ok(WorkerMsg::Command(PanelCommand::Shutdown)) => {
-                if let Some(panel) = active.as_mut() {
-                    let _ = panel.writer.write_frame(&UiServerMessage::Shutdown);
+            Ok(WorkerMsg::Command(PanelCommand::Focus)) => {
+                if let Some(panel) = active.as_ref()
+                    && !panel.sink.send(UiServerMessage::Focus)
+                {
+                    crate::debug_log("painel: falha ao enviar Focus; encerrando filho atual");
+                    cleanup_active(&mut active, job.0, CLOSE_WAIT_MS, &events);
                 }
-                cleanup_active(&mut active, job.0, SHUTDOWN_WAIT_MS);
+            }
+            Ok(WorkerMsg::Command(PanelCommand::Shutdown)) => {
+                shutdown_active(&mut active, job.0, &events);
                 break;
             }
-            Ok(WorkerMsg::ReaderClosed { generation }) => {
+            Ok(WorkerMsg::ReaderClosed { conn_id }) | Ok(WorkerMsg::WriterClosed { conn_id }) => {
                 let is_current = active
                     .as_ref()
-                    .is_some_and(|panel| panel.generation == generation);
+                    .is_some_and(|panel| panel.conn_id == conn_id);
                 if is_current {
-                    cleanup_active(&mut active, job.0, CLOSE_WAIT_MS);
+                    crate::debug_log("painel: conexão do painel encerrada");
+                    cleanup_active(&mut active, job.0, CLOSE_WAIT_MS, &events);
                 }
             }
             Err(_) => {
                 // Controlador descartado sem shutdown explícito: encerra o filho.
-                if let Some(panel) = active.as_mut() {
-                    let _ = panel.writer.write_frame(&UiServerMessage::Shutdown);
-                }
-                cleanup_active(&mut active, job.0, SHUTDOWN_WAIT_MS);
+                shutdown_active(&mut active, job.0, &events);
                 break;
             }
         }
     }
 }
 
-/// Espera o filho sair por até `wait_ms`, encerra o job e fecha o handle do processo.
-fn cleanup_active(active: &mut Option<ActivePanel>, job: HANDLE, wait_ms: u32) {
+fn shutdown_active(active: &mut Option<ActivePanel>, job: HANDLE, events: &Sender<PanelEvent>) {
+    if let Some(panel) = active.as_ref() {
+        let _ = panel.sink.send(UiServerMessage::Shutdown);
+    }
+    cleanup_active(active, job, SHUTDOWN_WAIT_MS, events);
+}
+
+/// Espera o filho sair por até `wait_ms`, encerra o job, fecha o handle e avisa a desconexão.
+fn cleanup_active(
+    active: &mut Option<ActivePanel>,
+    job: HANDLE,
+    wait_ms: u32,
+    events: &Sender<PanelEvent>,
+) {
     if let Some(panel) = active.take() {
-        drop(panel.writer);
+        let conn_id = panel.conn_id;
+        drop(panel.sink);
         unsafe {
             if wait_ms > 0 {
                 let _ = WaitForSingleObject(panel.process, wait_ms);
@@ -250,6 +351,7 @@ fn cleanup_active(active: &mut Option<ActivePanel>, job: HANDLE, wait_ms: u32) {
             let _ = TerminateJobObject(job, 0);
             let _ = CloseHandle(panel.process);
         }
+        let _ = events.send(PanelEvent::Disconnected { conn_id });
     }
 }
 
@@ -260,12 +362,12 @@ fn terminate_and_close(process: HANDLE, job: HANDLE) {
     }
 }
 
-/// Sobe o painel suspenso, atribui ao job, retoma, aceita o pipe e faz o handshake.
+/// Sobe o painel suspenso, atribui ao job, retoma, aceita o pipe e confere o `Hello`.
 fn launch_panel(
     tab: PanelTab,
     ui_exe: &Path,
     job: HANDLE,
-) -> Result<(HANDLE, PipeReader, PipeWriter), String> {
+) -> Result<(HANDLE, u32, PipeReader, PipeWriter), String> {
     if !ui_exe.is_file() {
         return Err(format!(
             "executável do painel não encontrado: {}",
@@ -335,7 +437,7 @@ fn launch_panel(
     }
 
     match handshake_rx.recv_timeout(Duration::from_millis(HANDSHAKE_TIMEOUT_MS)) {
-        Ok(Ok((reader, writer))) => Ok((process, reader, writer)),
+        Ok(Ok((reader, writer))) => Ok((process, pid, reader, writer)),
         Ok(Err(error)) => {
             terminate_and_close(process, job);
             Err(error)
@@ -351,9 +453,10 @@ fn launch_panel(
     }
 }
 
-/// Aceita a conexão em até 2 s, confere versão e PID do `Hello` e responde `Welcome`.
+/// Aceita a conexão em até 2 s, confere versão e PID do `Hello`.
 ///
-/// Nesta tarefa o `Welcome` sai daqui; a Tarefa 10 o move para o coordenador.
+/// Não envia `Welcome`: um `Hello` válido devolve leitor e escritor e o coordenador
+/// responde `Welcome { protocol_version, snapshot }` ao receber `Connected`.
 fn handshake_with_client(
     server: UiServer,
     expected_pid: u32,
@@ -367,44 +470,44 @@ fn handshake_with_client(
     let hello: UiClientMessage = reader
         .read_frame()
         .map_err(|error| format!("ler Hello do painel: {error}"))?;
-    match hello {
-        UiClientMessage::Hello(UiHello {
-            protocol_version,
-            pid,
-            ..
-        }) => {
-            if protocol_version != UI_PROTOCOL_VERSION {
-                let _ = writer.write_frame(&UiServerMessage::ProtocolMismatch {
-                    supported: UI_PROTOCOL_VERSION,
-                });
-                return Err(format!(
-                    "versão do protocolo do painel divergente: {protocol_version}"
-                ));
-            }
-            if pid != expected_pid {
-                return Err(format!(
-                    "PID do painel divergente: recebido {pid}, esperado {expected_pid}"
-                ));
-            }
+    match validate_hello(hello, expected_pid) {
+        HelloValidation::Valid(_) => Ok((reader, writer)),
+        HelloValidation::ProtocolMismatch { received } => {
+            let _ = writer.write_frame(&UiServerMessage::ProtocolMismatch {
+                supported: UI_PROTOCOL_VERSION,
+            });
+            Err(format!(
+                "versão do protocolo do painel divergente: {received}"
+            ))
         }
+        HelloValidation::WrongPid { received, expected } => Err(format!(
+            "PID do painel divergente: recebido {received}, esperado {expected}"
+        )),
+        HelloValidation::NotHello => Err("primeira mensagem do painel não foi Hello".to_owned()),
     }
-    writer
-        .write_frame(&UiServerMessage::Welcome(UiWelcome {
-            protocol_version: UI_PROTOCOL_VERSION,
-        }))
-        .map_err(|error| format!("enviar Welcome ao painel: {error}"))?;
-    Ok((reader, writer))
 }
 
-/// Lê do pipe até a desconexão e avisa a thread de controle qual conexão caiu.
-fn reader_loop(mut reader: PipeReader, tx: Sender<WorkerMsg>, generation: u64) {
+/// Lê do pipe até a desconexão e repassa cada comando ao coordenador.
+fn reader_loop(
+    mut reader: PipeReader,
+    worker_tx: Sender<WorkerMsg>,
+    events: Sender<PanelEvent>,
+    conn_id: u64,
+) {
     loop {
         match reader.read_frame::<UiClientMessage>() {
-            Ok(message) => {
-                // A UI desta tarefa só manda Hello; mensagens seguintes são ignoradas até a Tarefa 10.
-                crate::debug_log(&format!(
-                    "painel: mensagem inesperada do cliente: {message:?}"
-                ));
+            Ok(UiClientMessage::Command { id, command }) => {
+                let message = UiClientMessage::Command { id, command };
+                if events
+                    .send(PanelEvent::Message { conn_id, message })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(UiClientMessage::Hello(_)) => {
+                crate::debug_log("painel: segundo Hello recebido; encerrando conexão");
+                break;
             }
             Err(error) => {
                 crate::debug_log(&format!("painel: pipe encerrado: {error}"));
@@ -412,7 +515,33 @@ fn reader_loop(mut reader: PipeReader, tx: Sender<WorkerMsg>, generation: u64) {
             }
         }
     }
-    let _ = tx.send(WorkerMsg::ReaderClosed { generation });
+    let _ = worker_tx.send(WorkerMsg::ReaderClosed { conn_id });
+}
+
+/// Thread escritora: única que chama `WriteFile` no pipe do painel.
+///
+/// Termina com `Shutdown`, com erro de escrita ou quando todos os `UiSink` somem.
+fn writer_loop(
+    mut writer: PipeWriter,
+    rx: Receiver<UiServerMessage>,
+    worker_tx: Sender<WorkerMsg>,
+    conn_id: u64,
+) {
+    let mut failed = false;
+    while let Ok(message) = rx.recv() {
+        let shutdown = matches!(message, UiServerMessage::Shutdown);
+        if let Err(error) = writer.write_frame(&message) {
+            crate::debug_log(&format!("painel: falha ao escrever no pipe: {error}"));
+            failed = true;
+            break;
+        }
+        if shutdown {
+            break;
+        }
+    }
+    if failed {
+        let _ = worker_tx.send(WorkerMsg::WriterClosed { conn_id });
+    }
 }
 
 fn build_command_line(ui_exe: &Path, tab: PanelTab) -> Vec<u16> {
@@ -424,4 +553,126 @@ fn build_command_line(ui_exe: &Path, tab: PanelTab) -> Vec<u16> {
     line.extend(tab.as_arg().encode_utf16());
     line.push(0);
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process;
+    use std::time::Duration;
+
+    use monitor_core::ui_ipc::UiHello;
+    use monitor_core::ui_transport::{UiClient, UiServer};
+
+    use super::*;
+
+    fn unique_name(label: &str) -> String {
+        format!("MonitorDeBarra.AppTest.{}.{label}", process::id())
+    }
+
+    #[test]
+    fn ui_sink_reports_closed_writer_channel() {
+        let (tx, rx) = mpsc::channel();
+        let sink = UiSink::from_sender(tx);
+        assert!(sink.send(UiServerMessage::Focus));
+        assert_eq!(rx.recv().unwrap(), UiServerMessage::Focus);
+        drop(rx);
+        assert!(!sink.send(UiServerMessage::Focus));
+    }
+
+    #[test]
+    fn handshake_accepts_matching_hello_and_does_not_send_welcome() {
+        let name = unique_name("ok");
+        let expected_pid = process::id();
+        let client = thread::spawn({
+            let name = name.clone();
+            move || {
+                let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+                let (mut reader, mut writer) = client.split().expect("split");
+                writer
+                    .write_frame(&UiClientMessage::Hello(UiHello {
+                        protocol_version: UI_PROTOCOL_VERSION,
+                        pid: expected_pid,
+                        tab: Some(PanelTab::Panel),
+                    }))
+                    .expect("hello");
+                // O primeiro quadro recebido precisa ser o que o teste escrever depois
+                // do handshake (Focus), nunca um Welcome enviado pelo handshake.
+                let first: UiServerMessage = reader.read_frame().expect("primeiro quadro");
+                assert_eq!(first, UiServerMessage::Focus);
+            }
+        });
+
+        let server = UiServer::bind_named(&name).expect("bind");
+        let (reader, mut writer) =
+            handshake_with_client(server, expected_pid).expect("handshake válido");
+        writer.write_frame(&UiServerMessage::Focus).expect("focus");
+        client.join().expect("client");
+        drop(reader);
+        drop(writer);
+    }
+
+    #[test]
+    fn handshake_rejects_wrong_pid() {
+        let name = unique_name("pid");
+        let expected_pid = process::id();
+        let client = thread::spawn({
+            let name = name.clone();
+            move || {
+                let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+                let (mut reader, mut writer) = client.split().expect("split");
+                writer
+                    .write_frame(&UiClientMessage::Hello(UiHello {
+                        protocol_version: UI_PROTOCOL_VERSION,
+                        pid: expected_pid.wrapping_add(1),
+                        tab: None,
+                    }))
+                    .expect("hello");
+                let reply = reader.read_frame::<UiServerMessage>();
+                assert!(
+                    reply.is_err(),
+                    "PID errado não pode receber Welcome: {reply:?}"
+                );
+            }
+        });
+        let server = UiServer::bind_named(&name).expect("bind");
+        let error = handshake_with_client(server, expected_pid)
+            .err()
+            .expect("deve rejeitar");
+        assert!(error.contains("PID"), "{error}");
+        client.join().expect("client");
+    }
+
+    #[test]
+    fn handshake_rejects_wrong_protocol_version_with_mismatch_frame() {
+        let name = unique_name("version");
+        let expected_pid = process::id();
+        let client = thread::spawn({
+            let name = name.clone();
+            move || {
+                let client = UiClient::connect(&name, Duration::from_secs(3)).expect("connect");
+                let (mut reader, mut writer) = client.split().expect("split");
+                writer
+                    .write_frame(&UiClientMessage::Hello(UiHello {
+                        protocol_version: UI_PROTOCOL_VERSION + 1,
+                        pid: expected_pid,
+                        tab: None,
+                    }))
+                    .expect("hello");
+                let reply: UiServerMessage = reader.read_frame().expect("mismatch");
+                assert_eq!(
+                    reply,
+                    UiServerMessage::ProtocolMismatch {
+                        supported: UI_PROTOCOL_VERSION
+                    }
+                );
+                assert!(reader.read_frame::<UiServerMessage>().is_err());
+            }
+        });
+        let server = UiServer::bind_named(&name).expect("bind");
+        let error = handshake_with_client(server, expected_pid)
+            .err()
+            .expect("deve rejeitar");
+        assert!(error.contains("versão"), "{error}");
+        client.join().expect("client");
+    }
 }

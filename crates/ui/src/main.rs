@@ -14,8 +14,9 @@ use gpui::{
     App, AsyncApp, Bounds, Context, IntoElement, QuitMode, Render, SharedString, TitlebarOptions,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
+use monitor_core::domain::{ReadingState, format_temp_full};
 use monitor_core::ui_ipc::{
-    PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiHello, UiServerMessage,
+    AppSnapshot, PanelTab, UI_PROTOCOL_VERSION, UiClientMessage, UiHello, UiServerMessage,
 };
 use monitor_core::ui_transport::{PipeReader, UiClient};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -33,7 +34,7 @@ const TEXT_SECONDARY: u32 = 0x5D5D5D;
 
 #[derive(Debug, Clone)]
 enum UiEvent {
-    Welcome,
+    Snapshot(Box<AppSnapshot>),
     Focus,
     Shutdown,
     Disconnected(String),
@@ -119,10 +120,17 @@ fn show_connection_error() {
 fn reader_loop(mut reader: PipeReader, events: Sender<UiEvent>) {
     loop {
         match reader.read_frame::<UiServerMessage>() {
-            Ok(UiServerMessage::Welcome(_)) => {
-                if events.send_blocking(UiEvent::Welcome).is_err() {
+            Ok(UiServerMessage::Welcome { snapshot, .. })
+            | Ok(UiServerMessage::Snapshot(snapshot)) => {
+                if events
+                    .send_blocking(UiEvent::Snapshot(Box::new(snapshot)))
+                    .is_err()
+                {
                     break;
                 }
+            }
+            Ok(UiServerMessage::CommandResult { .. }) => {
+                // O stub desta tarefa não envia comandos; a Task 12 trata os resultados.
             }
             Ok(UiServerMessage::Focus) => {
                 if events.send_blocking(UiEvent::Focus).is_err() {
@@ -158,6 +166,7 @@ fn tab_label(tab: PanelTab) -> &'static str {
 struct PanelView {
     tab: PanelTab,
     connected: bool,
+    snapshot: Option<AppSnapshot>,
 }
 
 impl Render for PanelView {
@@ -167,7 +176,7 @@ impl Render for PanelView {
         } else {
             "Conectando ao Monitor de Barra…".to_owned()
         };
-        div()
+        let mut root = div()
             .size_full()
             .bg(rgb(BACKGROUND))
             .flex()
@@ -189,7 +198,73 @@ impl Render for PanelView {
                         "Monitor de Barra — {}",
                         tab_label(self.tab)
                     ))),
-            )
+            );
+        if let Some(snapshot) = &self.snapshot {
+            root = root
+                .child(
+                    div()
+                        .text_base()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(SharedString::from(indicators_line(snapshot))),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(SharedString::from(temps_line(snapshot))),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(SharedString::from(place_line(snapshot))),
+                );
+        }
+        root
+    }
+}
+
+fn indicators_line(snapshot: &AppSnapshot) -> String {
+    if snapshot.indicators.is_empty() {
+        return "Nenhum indicador visível".to_owned();
+    }
+    snapshot
+        .indicators
+        .iter()
+        .map(|view| view.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn reading_value(state: &ReadingState) -> String {
+    match state {
+        ReadingState::Ok { value_c, .. } | ReadingState::Stale { value_c, .. } => {
+            format_temp_full(*value_c)
+        }
+        ReadingState::Loading | ReadingState::Unavailable(_) | ReadingState::Error => {
+            "—".to_owned()
+        }
+    }
+}
+
+fn temps_line(snapshot: &AppSnapshot) -> String {
+    let weather = snapshot
+        .weather
+        .temp_c
+        .map(format_temp_full)
+        .unwrap_or_else(|| "—".to_owned());
+    format!(
+        "GPU {} · CPU {} · Clima {}",
+        reading_value(&snapshot.readings.gpu),
+        reading_value(&snapshot.readings.cpu),
+        weather
+    )
+}
+
+fn place_line(snapshot: &AppSnapshot) -> String {
+    match &snapshot.weather.place {
+        Some(place) => format!("Localização: {}", place.name),
+        None => "Localização: —".to_owned(),
     }
 }
 
@@ -212,6 +287,7 @@ fn run_ui(tab: PanelTab, events: Receiver<UiEvent>) {
                 cx.new(|_cx| PanelView {
                     tab,
                     connected: false,
+                    snapshot: None,
                 })
             });
 
@@ -226,10 +302,11 @@ fn run_ui(tab: PanelTab, events: Receiver<UiEvent>) {
 
                 while let Ok(event) = events.recv().await {
                     match event {
-                        UiEvent::Welcome => {
+                        UiEvent::Snapshot(snapshot) => {
                             let _ = cx.update(|cx| {
                                 window.update(cx, |view, _window, cx| {
                                     view.connected = true;
+                                    view.snapshot = Some(*snapshot);
                                     cx.notify();
                                 })
                             });
