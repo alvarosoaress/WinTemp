@@ -6,9 +6,10 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use monitor_core::config::{LocationSetting, Place, PlaceSource, RefreshConfig};
 use monitor_core::net::HttpClient;
@@ -34,10 +35,19 @@ enum WeatherCommand {
     Shutdown,
 }
 
+/// Tempo máximo que `shutdown` espera a thread de clima encerrar sozinha.
+///
+/// Um worker ocioso sai em poucos milissegundos; um worker preso em HTTP pode
+/// levar até ~32 s (três provedores de IP + clima + busca, 8 s cada). Passado
+/// o prazo, a thread é destacada: o processo encerra logo em seguida e o
+/// thread é limitado pelos timeouts do cliente HTTP.
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
+
 /// Controle da thread de clima.
 pub struct WeatherWorker {
     commands: Sender<WeatherCommand>,
     join: Option<JoinHandle<()>>,
+    finished: Arc<AtomicBool>,
 }
 
 impl WeatherWorker {
@@ -64,12 +74,27 @@ impl WeatherWorker {
         }
     }
 
-    /// Encerra a thread e espera ela terminar. Idempotente.
+    /// Sinaliza parada e espera a thread encerrar por até [`SHUTDOWN_GRACE`].
+    ///
+    /// Worker ocioso (ou em busca/fetch já retornando) termina e é juntado
+    /// normalmente. Worker bloqueado em HTTP é destacado para não travar a
+    /// saída do app (WM_DESTROY, bandeja e mutex de instância única). Idempotente.
     pub fn shutdown(&mut self) {
         let _ = self.commands.send(WeatherCommand::Shutdown);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        let Some(join) = self.join.take() else {
+            return;
+        };
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while !join.is_finished() && !self.finished.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                crate::debug_log("clima: worker ocupado em rede; encerrando sem esperar");
+                // O JoinHandle é solto aqui: a thread fica destacada e o
+                // processo a encerra ao sair.
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
+        let _ = join.join();
     }
 }
 
@@ -97,14 +122,24 @@ pub fn spawn_fake(updates: Sender<WeatherView>) -> WeatherWorker {
 
 fn spawn_mode(mode: Mode, updates: Sender<WeatherView>) -> WeatherWorker {
     let (commands, rx) = mpsc::channel::<WeatherCommand>();
+    let finished = Arc::new(AtomicBool::new(false));
+    let thread_finished = Arc::clone(&finished);
     let join = thread::Builder::new()
         .name("monitor-weather".to_owned())
-        .spawn(move || worker_loop(mode, updates, rx))
+        .spawn(move || {
+            worker_loop(mode, updates, rx);
+            thread_finished.store(true, Ordering::SeqCst);
+        })
         .ok();
     if join.is_none() {
         crate::debug_log("clima: falha ao criar a thread");
+        finished.store(true, Ordering::SeqCst);
     }
-    WeatherWorker { commands, join }
+    WeatherWorker {
+        commands,
+        join,
+        finished,
+    }
 }
 
 enum Mode {
@@ -902,6 +937,156 @@ mod tests {
             calls.lock().unwrap().is_empty(),
             "cache fresca não chama rede"
         );
+        worker.shutdown();
+    }
+
+    fn wait_finished(worker: &WeatherWorker, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if worker.finished.load(Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.finished.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn idle_weather_worker_shutdown_joins_cleanly() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let client = RecordingClient::new(calls, |_| Ok(error_response(500)));
+        let dir = TempDir::new("idle-shutdown");
+        let (tx, _rx) = mpsc::channel();
+        let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
+        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = Instant::now();
+        worker.shutdown();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "shutdown ocioso: {elapsed:?}"
+        );
+        assert!(
+            worker.finished.load(Ordering::SeqCst),
+            "worker ocioso precisa ser juntado antes de shutdown retornar"
+        );
+        assert!(worker.join.is_none());
+    }
+
+    #[test]
+    fn shutdown_returns_quickly_while_weather_fetch_is_blocked_in_http() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (entered_send, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_send);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let client = RecordingClient::new(calls.clone(), move |url| {
+            if url.starts_with("https://api.open-meteo.com/") {
+                if let Ok(sender) = entered_tx.lock() {
+                    let _ = sender.send(());
+                }
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+                Ok(error_response(503))
+            } else {
+                Ok(error_response(500))
+            }
+        });
+        let dir = TempDir::new("blocked-fetch");
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
+        worker.configure(
+            LocationSetting::Manual {
+                place: manual_place(),
+            },
+            RefreshConfig::default(),
+        );
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker entrou no HTTP do clima");
+        let started = Instant::now();
+        worker.shutdown();
+        let elapsed = started.elapsed();
+        println!("shutdown com fetch HTTP bloqueado retornou em {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "shutdown demorou {elapsed:?} com fetch bloqueado"
+        );
+        assert!(
+            !worker.finished.load(Ordering::SeqCst),
+            "worker ainda deveria estar bloqueado no HTTP"
+        );
+
+        release_tx.send(()).expect("liberar HTTP falso");
+        assert!(
+            wait_finished(&worker, Duration::from_secs(3)),
+            "worker deveria encerrar depois de liberar o HTTP"
+        );
+        let view = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("view offline");
+        assert_eq!(view.label, "Sem conexão");
+        worker.shutdown();
+    }
+
+    #[test]
+    fn shutdown_returns_quickly_while_city_search_is_blocked_in_http() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let client = RecordingClient::new(calls.clone(), move |url| {
+            if url.starts_with("https://geocoding-api.open-meteo.com/") {
+                if let Ok(sender) = entered_tx.lock() {
+                    let _ = sender.send(());
+                }
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+                Ok(error_response(503))
+            } else {
+                Ok(error_response(500))
+            }
+        });
+        let dir = TempDir::new("blocked-search");
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
+        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        let needs = recv_view(&rx);
+        assert!(needs.label.contains("Localização não definida"));
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        worker.search("São".to_string(), reply_tx);
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("busca entrou no HTTP");
+        let started = Instant::now();
+        worker.shutdown();
+        let elapsed = started.elapsed();
+        println!("shutdown com busca HTTP bloqueada retornou em {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "shutdown demorou {elapsed:?} com busca bloqueada"
+        );
+        assert!(
+            !worker.finished.load(Ordering::SeqCst),
+            "worker ainda deveria estar bloqueado na busca"
+        );
+
+        release_tx.send(()).expect("liberar HTTP falso");
+        assert!(
+            wait_finished(&worker, Duration::from_secs(3)),
+            "worker deveria encerrar depois de liberar a busca"
+        );
+        let result = reply_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resposta da busca");
+        assert!(result.is_err(), "503 deveria virar erro: {result:?}");
         worker.shutdown();
     }
 
