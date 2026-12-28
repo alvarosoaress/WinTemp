@@ -1,0 +1,88 @@
+//! Processo principal do Monitor de Barra: shell Win32 nativo, bandeja, instância única e
+//! controle do processo do painel.
+
+pub mod control;
+pub mod platform;
+pub mod tray;
+
+use std::fmt;
+
+use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+use windows::core::PCWSTR;
+
+use crate::platform::panel::PanelError;
+use crate::platform::single_instance::SecondaryHandled;
+
+/// Erros que impedem o processo principal de iniciar.
+#[derive(Debug)]
+pub enum AppError {
+    Windows(windows::core::Error),
+    Io(std::io::Error),
+    Panel(PanelError),
+    Message(String),
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Windows(error) => write!(f, "erro do Windows: {error}"),
+            Self::Io(error) => write!(f, "erro de E/S: {error}"),
+            Self::Panel(error) => write!(f, "erro no painel: {error}"),
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for AppError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Windows(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::Panel(error) => Some(error),
+            Self::Message(_) => None,
+        }
+    }
+}
+
+impl From<windows::core::Error> for AppError {
+    fn from(error: windows::core::Error) -> Self {
+        Self::Windows(error)
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<PanelError> for AppError {
+    fn from(error: PanelError) -> Self {
+        Self::Panel(error)
+    }
+}
+
+/// Registra uma linha no depurador (DebugView, saída de depuração do Visual Studio).
+pub fn debug_log(message: &str) {
+    let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        OutputDebugStringW(PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// Ponto de entrada do processo principal.
+///
+/// Sem argumentos, inicia em segundo plano e abre o painel. `--hidden` e `--autostart`
+/// iniciam sem painel. Uma segunda instância avisa a primeira para abrir o painel e sai.
+pub fn run() -> Result<(), AppError> {
+    let silent = std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--hidden" || arg == "--autostart");
+
+    let _primary = match platform::single_instance::ensure_primary(silent) {
+        Ok(guard) => guard,
+        Err(SecondaryHandled) => return Ok(()),
+    };
+
+    control::run(silent)
+}
