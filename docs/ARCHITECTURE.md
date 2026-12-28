@@ -15,7 +15,7 @@ Para o desenho original e as decisões, veja `docs/superpowers/specs/2026-12-27-
 |        +------ coordenador -------+                                                                   |
 |                    |                                                                                  |
 |                    +--> monitor-taskbar-host (MonitorDeBarra.Host) -- filho --> MonitorDeBarra.Strip    |
-|                    |         ^ snapshot (canal + PostMessage)                     em Shell_TrayWnd     |
+|                    |         ^ snapshot (canal + PostMessage)          em Shell_TrayWnd/Shell_SecondaryTrayWnd |
 |                    |    monitor-taskbar-probe (IUIAutomation, apartamento COM próprio)                 |
 |                    |                                                                                  |
 |                    +--> panel-controller / handshake / reader / writer --- named pipe ---+            |
@@ -75,26 +75,34 @@ Threads e responsabilidades:
   além de pontes `monitor-*-bridge`, `monitor-places-waiter`,
   `monitor-save-waiter`, `monitor-resume-delay` e `monitor-cpu-setup`.
 - **Barra (`monitor-taskbar-host`):** janela oculta `MonitorDeBarra.Host`, timer de 1 s,
-  janela filha em camadas `MonitorDeBarra.Strip` criada diretamente com pai
-  `Shell_TrayWnd` (`WS_CHILD | WS_CLIPSIBLINGS`, `WS_EX_LAYERED | WS_EX_NOACTIVATE`) e dica
-  `MonitorDeBarra.Tip`. Renderiza com Direct2D/DirectWrite em render targets DC com tipo
+  janela filha em camadas `MonitorDeBarra.Strip` criada diretamente com pai na barra de
+  tarefas escolhida (`Shell_TrayWnd` no monitor principal ou `Shell_SecondaryTrayWnd` em
+  um monitor secundário; `WS_CHILD | WS_CLIPSIBLINGS`, `WS_EX_LAYERED |
+  WS_EX_NOACTIVATE`) e dica `MonitorDeBarra.Tip`. Renderiza com Direct2D/DirectWrite em render targets DC com tipo
   `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (WARP) — o mesmo vale para os ícones da bandeja — para
   não carregar o driver D3D11 da GPU no processo principal; usa DIB 32 bpp BGRA
   pré-multiplicado + `UpdateLayeredWindow` e redesenha só quando o modelo, o tema, a
   colocação ou o hover mudam. Cada retângulo de segmento recebe alfa pré-multiplicado 1
   (`BGRA = 0,0,0,1`) nos pixels vazios para a janela em camadas receber hover/clique em
-  toda a área do segmento; padding externo e vãos continuam com alfa 0. Confere a cada
-  segundo `Shell_TrayWnd`, `IsWindow(strip)` e `GetParent`; recria a faixa e limpa órfãs
-  em `TaskbarCreated`/troca de barra. Lê o tema claro/escuro da barra em
+  toda a área do segmento; padding externo e vãos continuam com alfa 0. Resolve a barra
+  alvo do monitor escolhido em `platform/monitor.rs` (veja “Colocação, histerese e
+  fallback”), confere a cada segundo a barra alvo, `IsWindow(strip)` e `GetParent`, e
+  recria a faixa e limpa órfãs em `TaskbarCreated`/troca de barra/`WM_DISPLAYCHANGE`;
+  avisa o coordenador com `TaskbarEvent::DisplayChanged` quando o alvo ou a lista de
+  monitores muda. Lê o tema claro/escuro da barra em
   `HKCU\...\Themes\Personalize\SystemUsesLightTheme`. Em `WM_POWERBROADCAST`, a primeira
   retomada após cada suspensão (`PBT_APMRESUMEAUTOMATIC` ou `PBT_APMRESUMESUSPEND`) emite
   `TaskbarEvent::Resumed` e arma o timer de 2 s uma única vez por ciclo; o segundo evento da
   mesma retomada é ignorado. Nunca chama UIA, rede, driver, disco ou `SendMessage` para
   janelas do Explorer.
 - **Probe UIA (`monitor-taskbar-probe`):** thread própria com `CoInitializeEx(COINIT_MULTITHREADED)`
-  e `IUIAutomation`; localiza `Shell_TrayWnd` com `TrayNotifyWnd`, mede a barra, a borda da
-  bandeja (`tray_left`), a borda direita dos botões (`buttons_right`) e os blocos ocupados
-  (botões, widgets e janelas filhas desconhecidas com menos da metade da largura da barra).
+  e `IUIAutomation`; mede a janela de barra de tarefas recebida por
+  `ProbeHandle::set_taskbar` (HWND de `Shell_TrayWnd` ou de `Shell_SecondaryTrayWnd`; não
+  usa mais `FindWindowW("Shell_TrayWnd")` fixo), a borda da bandeja (`tray_left`), a borda
+  direita dos botões (`buttons_right`) e os blocos ocupados (botões, widgets e janelas
+  filhas desconhecidas com menos da metade da largura da barra). A barra secundária não
+  tem `TrayNotifyWnd` nesta máquina; a classificação UIA existente aceita essa barra
+  (com `SystemTrayIcon`).
   Lê os elementos com `CreateCacheRequest` + `FindAllBuildCache` (propriedades Nome, Classe,
   AutomationId, Retângulo, ControlType e IsOffscreen em cache, modo
   `AutomationElementMode_None`) para evitar leituras cross-process por elemento.
@@ -111,11 +119,46 @@ Threads e responsabilidades:
 
 ## Colocação, histerese e fallback
 
-- `place()` (puro, `platform/taskbar/placement.rs`) parte de `tray_left - margem`, desloca
-  a faixa para a esquerda de qualquer bloco `occupied` e nunca cruza `buttons_right + folga`;
-  tenta o tamanho completo, depois o compacto (sem rótulos) e por fim `Hidden` (largura 0).
-  Barra vertical ou orientação não suportada resulta em `Hidden`. Escala multiplica margens
-  e folgas, arredondando para cima.
+- **Configuração e monitor:** `Config.tray` (`TrayConfig`) guarda `monitor: MonitorChoice`
+  (`Primary` ou `Specific { device }`, JSON `"primary"` ou
+  `{"type":"specific","device":"\\\\.\\DISPLAYn"}`) e
+  `positions: BTreeMap<String, i32>` (distância em DIP para a esquerda da posição
+  encostada à bandeja, `0..=10000`, por dispositivo). Ambos são aditivos com
+  `#[serde(default)]`; configurações antigas carregam com `Primary` e sem distâncias.
+  `resolve_monitor_device()` escolhe o dispositivo pedido se detectado, senão o principal,
+  sem alterar a escolha salva. O host recebe essa cópia como `TaskbarPlacement`.
+- **Monitores e barra alvo (`platform/monitor.rs`):** enumera monitores com
+  `EnumDisplayMonitors` + `GetMonitorInfoW(MONITORINFOEXW)` (só GDI/User32 na thread do
+  host, sem UIA), monta o rótulo `Monitor N · LxA (principal)` e resolve o HWND da barra
+  do dispositivo escolhido entre janelas visíveis `Shell_TrayWnd` e
+  `Shell_SecondaryTrayWnd` (`MonitorFromWindow` + `szDevice`), com fallback para a barra
+  principal. O coordenador publica a lista em `AppSnapshot.monitors` e aceita
+  `UiCommand::SetMonitor`; o painel mostra o grupo “Monitor” em **Sistema → Posição dos
+  indicadores**, desabilita só esse grupo enquanto o comando está pendente
+  (`ControlKey::Monitor`) e avisa quando o monitor escolhido está ausente, com “Principal”
+  selecionado.
+- `place_with_offset()` (puro, `platform/taskbar/placement.rs`) parte de
+  `tray_left - margem - round(offset_dip * scale)`, limita a faixa entre
+  `buttons_right + folga` e a bandeja, desloca para a esquerda de qualquer bloco
+  `occupied` e nunca cruza `buttons_right + folga`; tenta o tamanho completo, depois o
+  compacto (sem rótulos) e por fim `Hidden` (largura 0). `place()` é a chamada com offset
+  0. Barra vertical ou orientação não suportada resulta em `Hidden`. Escala multiplica
+  margens e folgas, arredondando para cima.
+- **Arrasto:** `WM_LBUTTONDOWN` na faixa captura o mouse (`SetCapture`) e cria um
+  `DragTracker` com o ponto inicial e a posição esquerda atual; `DragTracker` só considera
+  arrasto depois de `ceil(4 * scale)` px em qualquer eixo. `WM_MOUSEMOVE` usa
+  `drag_gap_dip()` para converter o `left` desejado na distância em DIP mais próxima que
+  mantém a faixa no vão livre e sem cruzar `occupied` (inclusive quando o ponteiro cai
+  dentro de um bloco) e reavalia a colocação ao vivo. Abaixo do limiar, `WM_LBUTTONUP`
+  continua sendo clique de segmento; após arrasto, solta a captura, atualiza a cópia local
+  das distâncias e envia `TaskbarEvent::PositionChanged { monitor, gap_dip }`, gravado pelo
+  coordenador no fluxo normal de save em background (`candidate.tray.positions`).
+  `WM_CAPTURECHANGED` cancela o gesto.
+- **Menu de contexto:** clique direito abre “Abrir configurações”, “Atualizar agora”,
+  “Redefinir posição” e “Sair”. “Redefinir posição” envia
+  `TaskbarEvent::ResetPositionRequested`; o host zera a distância local e emite
+  `PositionChanged { gap_dip: 0 }`, que o coordenador grava. `DisplayChanged` (barra alvo,
+  lista de monitores ou `WM_DISPLAYCHANGE`) faz o coordenador republicar o snapshot.
 - `PlacementStabilizer`: `Hidden` só é confirmado após 3 s contínuos de candidato `Hidden`;
   a volta de `Hidden` para `Full`/`Compact` exige 3 snapshots distintos do mesmo modo
   cobrindo pelo menos 10 s (qualquer quebra reinicia); `TrayOnly` força `Hidden` e não volta
@@ -126,8 +169,9 @@ Threads e responsabilidades:
   `Hidden`/`TrayOnly` → ícones numéricos por indicador visível ou ícone único (valor mais
   quente); nenhum indicador visível → ícone principal. Trocar o plano remove primeiro os
   IDs que saíram e destrói os `HICON` próprios.
-- Cliques na faixa: esquerdo em segmento abre o painel na aba correspondente; direito abre
-  menu nativo (“Abrir configurações”, “Atualizar agora”, “Sair”).
+- Cliques na faixa: esquerdo em segmento abre o painel na aba correspondente; esquerdo
+  segurado e arrastado move a faixa; direito abre o menu nativo (“Abrir configurações”,
+  “Atualizar agora”, “Redefinir posição”, “Sair”).
 
 ## Painel GPUI e protocolo do pipe
 
@@ -151,6 +195,10 @@ Threads e responsabilidades:
   secundário (“Clima em descanso · m:ss”) sem desabilitar “Atualizar agora” (o botão só
   desabilita enquanto há um `RefreshNow` pendente). Dicas da faixa e da bandeja incluem
   “Atualizado às HH:mm” e marcadores “Desatualizado”/“Muito desatualizado” para clima velho.
+  Em **Sistema → Posição dos indicadores**, o grupo “Monitor” lista “Principal” e cada
+  monitor de `snapshot.monitors` com `Role::RadioGroup`/`RadioButton`; se a escolha salva
+  for um monitor ausente, “Principal” aparece selecionado e um texto secundário explica o
+  fallback.
 - A UI não lê disco nem registro, não acessa rede e não abre URLs: links passam por
   `OpenExternal`, e o coordenador só aceita a allowlist exata (`open-meteo.com`,
   `creativecommons.org/licenses/by/4.0/`, `geonames.org`, `ipdata.co`, `pawnio.eu`,
@@ -165,6 +213,14 @@ Threads e responsabilidades:
   consomem o mesmo snapshot. `IconKind::None` não reserva caixa de glifo no layout, não
   desenha no Direct2D e centraliza o valor no ícone numérico da bandeja. O campo é aditivo
   e configurações antigas sem `icons` carregam com os padrões.
+- Bandeja e faixa: `Config.tray` guarda `mode`, `fallback_icon_mode`, `monitor`
+  (`MonitorChoice::Primary` ou `Specific { device }`) e `positions` (distância em DIP por
+  dispositivo, `0..=10000`). `Config::validate` rejeita dispositivo vazio ou com mais de
+  128 caracteres (`ConfigError::InvalidMonitor`) e chave/valor inválido em `positions`
+  (`ConfigError::InvalidTrayPosition`). O coordenador converte `TrayConfig` em
+  `TaskbarPlacement` para o host e publica `AppSnapshot.monitors`; `UiCommand::SetMonitor`
+  altera só `candidate.tray.monitor` e `PositionChanged` grava só a distância do monitor
+  indicado, em background e sem comando do painel.
 - `ConfigStore` grava `config.json` de forma atômica (`config.json.tmp` sincronizado, cópia
   do atual para `config.json.bak`, troca por rename). JSON inválido ou com valores fora das
   faixas é preservado em `config.corrompido-<timestamp>.json` e o app volta aos padrões;
@@ -213,7 +269,9 @@ Threads e responsabilidades:
   apenas as tarefas de instalar/remover o auxiliar; o serviço resultante é `LocalSystem`,
   mas a superfície de IPC é uma seção de memória somente leitura para usuários interativos,
   com apenas temperatura/status/horário.
-- A thread da barra não faz I/O de rede, disco, driver ou UIA; o snapshot de geometria é
+- A thread da barra não faz I/O de rede, disco, driver ou UIA; a enumeração de monitores
+  usa só GDI/User32 (`EnumDisplayMonitors`/`GetMonitorInfoW`) e a resolução da barra alvo
+  consulta janelas `Shell_TrayWnd`/`Shell_SecondaryTrayWnd`. O snapshot de geometria é
   produzido em worker isolado com idade máxima de 4 s. Se o layout do Explorer mudar ou o
   UIA falhar, a faixa cai para `Hidden` e os ícones da bandeja assumem.
 - O clima só usa os endpoints previstos; IP só após consentimento; o cliente WinHTTP usa
