@@ -1151,6 +1151,23 @@ impl Coordinator {
             TaskbarEvent::RefreshRequested => self.refresh_all_without_ui(ports),
             TaskbarEvent::QuitRequested => ports.notify_control(ControlMsg::Quit),
             TaskbarEvent::HoverChanged(_) => {}
+            TaskbarEvent::PositionChanged { monitor, gap_dip } => {
+                if gap_dip < 0 {
+                    return;
+                }
+                let base = self
+                    .pending_saves
+                    .back()
+                    .map(|pending| &pending.candidate)
+                    .unwrap_or(&self.config);
+                let mut candidate = base.clone();
+                candidate.tray.positions.insert(monitor, gap_dip);
+                if candidate.validate().is_ok() {
+                    self.enqueue_background_save(candidate, ports);
+                }
+            }
+            // O host converte o pedido em `PositionChanged { gap_dip: 0 }`.
+            TaskbarEvent::ResetPositionRequested => {}
             TaskbarEvent::Resumed => ports.schedule_resume_refresh(),
             TaskbarEvent::DisplayChanged => self.publish(ports),
         }
@@ -1591,6 +1608,191 @@ mod tests {
             panic!("esperado Snapshot após DisplayChanged");
         };
         assert_eq!(snapshot.monitors, monitors);
+    }
+
+    #[test]
+    fn position_changed_saves_gap_per_monitor() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 240,
+            }),
+            &mut ports,
+        );
+        assert_eq!(ports.saves.len(), 1);
+        let (request_id, candidate) = ports.saves.last().cloned().expect("save enfileirado");
+        assert_eq!(candidate.tray.positions.get("\\\\.\\DISPLAY2"), Some(&240));
+
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        assert_eq!(
+            coordinator.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+        assert_eq!(
+            ports
+                .taskbar_placements
+                .last()
+                .expect("colocação enviada")
+                .positions
+                .get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
+        assert_eq!(
+            snapshot.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+        assert_eq!(
+            coordinator
+                .snapshot()
+                .config
+                .tray
+                .positions
+                .get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+    }
+
+    #[test]
+    fn position_changed_rejects_negative_or_too_large_gap() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        for gap_dip in [-1, 10_001] {
+            coordinator.handle_event(
+                BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
+                    monitor: "\\\\.\\DISPLAY2".into(),
+                    gap_dip,
+                }),
+                &mut ports,
+            );
+        }
+        assert!(ports.saves.is_empty());
+        assert!(coordinator.config.tray.positions.is_empty());
+        assert_eq!(ports.taskbar_placements.len(), 1);
+    }
+
+    #[test]
+    fn position_changed_after_pending_save_uses_latest_candidate() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 240,
+            }),
+            &mut ports,
+        );
+        assert_eq!(ports.saves.len(), 1);
+        assert_eq!(
+            ports.saves[0].1.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+
+        // Segundo evento chega antes do primeiro SaveResult: parte do candidato pendente.
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 120,
+            }),
+            &mut ports,
+        );
+        assert_eq!(
+            ports.saves.len(),
+            1,
+            "segundo save só sai depois do primeiro"
+        );
+        assert_eq!(coordinator.pending_saves.len(), 2);
+        let second_candidate = coordinator
+            .pending_saves
+            .back()
+            .expect("segundo pendente")
+            .candidate
+            .clone();
+        assert_eq!(
+            second_candidate.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&120)
+        );
+
+        let first_request = ports.saves[0].0;
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id: first_request,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let _ = recv(&rx); // Snapshot
+        assert_eq!(
+            coordinator.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+        assert_eq!(ports.saves.len(), 2, "primeiro ok libera o segundo save");
+        assert_eq!(
+            ports.saves[1].1.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&120)
+        );
+
+        let second_request = ports.saves[1].0;
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id: second_request,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
+        assert_eq!(
+            coordinator.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&120)
+        );
+        assert_eq!(
+            snapshot.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&120)
+        );
+        assert_eq!(
+            ports
+                .taskbar_placements
+                .last()
+                .expect("colocação enviada")
+                .positions
+                .get("\\\\.\\DISPLAY2"),
+            Some(&120)
+        );
+    }
+
+    #[test]
+    fn reset_position_requested_is_host_only_or_zero() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+        let placements_before = ports.taskbar_placements.len();
+
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::ResetPositionRequested),
+            &mut ports,
+        );
+        assert!(ports.saves.is_empty());
+        assert!(coordinator.config.tray.positions.is_empty());
+        assert_eq!(ports.taskbar_placements.len(), placements_before);
+        assert!(rx.try_recv().is_err(), "sem snapshot novo");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use monitor_core::config::MonitorChoice;
+use monitor_core::config::{MAX_POSITION_DIP, MonitorChoice};
 use monitor_core::domain::{IndicatorKind, PlacementMode};
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -23,28 +23,31 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, GWLP_USERDATA,
-    GetMessageW, GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW, MSG,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED,
+    GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW, HWND_TOP, IDC_ARROW, KillTimer,
+    LoadCursorW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::platform::monitor;
 use crate::platform::taskbar::placement::{
-    Placement, PlacementInput, PlacementStabilizer, Size, place_with_offset,
+    DragTracker, Placement, PlacementInput, PlacementStabilizer, Size, drag_gap_dip,
+    place_with_offset,
 };
 use crate::platform::taskbar::probe::{GeometrySnapshot, ProbeHandle, spawn_probe};
 use crate::platform::taskbar::strip;
@@ -66,8 +69,10 @@ const TIMER_RESUME: usize = 2;
 /// `WM_MOUSELEAVE` (0x02A3); o windows-rs só expõe o valor em `UI::Controls`.
 const WM_MOUSELEAVE: u32 = 675;
 const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONUP: u32 = 0x0205;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 
 /// Intervalo do timer de validação da janela e de posição, em milissegundos.
 const TICK_INTERVAL_MS: u32 = 1000;
@@ -479,6 +484,8 @@ pub(crate) struct HostState {
     hovered: Option<usize>,
     hovered_kind: Option<IndicatorKind>,
     tracking_mouse: bool,
+    drag: Option<DragTracker>,
+    drag_gap_dip: Option<i32>,
     power: PowerCycle,
     dirty: bool,
     window_rect: Option<(i32, i32, i32, i32)>,
@@ -500,6 +507,24 @@ fn mouse_position(lparam: LPARAM) -> (i32, i32) {
     let x = (raw & 0xFFFF) as i16 as i32;
     let y = ((raw >> 16) & 0xFFFF) as i16 as i32;
     (x, y)
+}
+
+/// Entrada de colocação montada a partir de um snapshot de geometria, com a idade
+/// calculada no instante da chamada.
+fn placement_input(snapshot: &GeometrySnapshot) -> PlacementInput {
+    let age_ms = snapshot
+        .captured_at
+        .elapsed()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64;
+    PlacementInput {
+        bar: snapshot.bar,
+        tray_left: snapshot.tray_left,
+        buttons_right: snapshot.buttons_right,
+        occupied: snapshot.occupied.clone(),
+        orientation: snapshot.orientation,
+        snapshot_age_ms: age_ms,
+    }
 }
 
 fn module_instance() -> Option<HINSTANCE> {
@@ -632,6 +657,8 @@ fn host_thread(
         hovered: None,
         hovered_kind: None,
         tracking_mouse: false,
+        drag: None,
+        drag_gap_dip: None,
         power: PowerCycle::default(),
         dirty: true,
         window_rect: None,
@@ -745,6 +772,12 @@ unsafe extern "system" fn host_proc(
         }
         return LRESULT(0);
     }
+    if message == WM_DISPLAYCHANGE {
+        if let Some(state) = unsafe { ptr.as_mut() } {
+            state.on_display_change();
+        }
+        return LRESULT(0);
+    }
     if message == WM_CLOSE {
         // Com o menu de contexto aberto (laço modal), adia a destruição para não liberar
         // o `HostState` que `strip_proc` ainda usa ao voltar de `TrackPopupMenuEx`.
@@ -807,7 +840,6 @@ pub(crate) unsafe fn handle_strip_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let _ = wparam;
     match message {
         WM_MOUSEMOVE => {
             if let Some(state) = unsafe { state_ptr.as_mut() } {
@@ -821,9 +853,21 @@ pub(crate) unsafe fn handle_strip_message(
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            if let Some(state) = unsafe { state_ptr.as_mut() } {
+                state.on_left_button_down(hwnd, lparam);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             if let Some(state) = unsafe { state_ptr.as_mut() } {
-                state.on_left_button_up(lparam);
+                state.on_left_button_up(hwnd, lparam);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Some(state) = unsafe { state_ptr.as_mut() } {
+                state.on_capture_changed();
             }
             LRESULT(0)
         }
@@ -848,7 +892,10 @@ pub(crate) unsafe fn handle_strip_message(
                 if let Some(event) = event
                     && !shutdown_pending
                 {
-                    state.send_event(event);
+                    match event {
+                        TaskbarEvent::ResetPositionRequested => state.reset_position(),
+                        other => state.send_event(other),
+                    }
                 }
                 if shutdown_pending {
                     destroy_host = Some(state.host);
@@ -962,12 +1009,17 @@ impl HostState {
             return;
         }
         self.placement_settings = placement;
+        self.drag = None;
+        self.drag_gap_dip = None;
         self.validate_taskbar_and_strip();
         let now = self.now_ms();
         self.evaluate(now);
     }
 
     fn effective_offset_dip(&self) -> i32 {
+        if let Some(gap) = self.drag_gap_dip {
+            return gap.clamp(0, MAX_POSITION_DIP);
+        }
         self.target_device
             .as_ref()
             .and_then(|device| self.placement_settings.positions.get(device))
@@ -1111,14 +1163,7 @@ impl HostState {
         }
         self.last_geometry = Some(snapshot.clone());
         let bar_height = snapshot.bar.bottom.saturating_sub(snapshot.bar.top);
-        let input = PlacementInput {
-            bar: snapshot.bar,
-            tray_left: snapshot.tray_left,
-            buttons_right: snapshot.buttons_right,
-            occupied: snapshot.occupied,
-            orientation: snapshot.orientation,
-            snapshot_age_ms: age_ms,
-        };
+        let input = placement_input(&snapshot);
         let placement = place_with_offset(
             &input,
             full,
@@ -1299,9 +1344,22 @@ impl HostState {
         if self.power.suspended {
             return;
         }
-        self.validate_taskbar_and_strip();
+        if self.validate_taskbar_and_strip() {
+            self.send_event(TaskbarEvent::DisplayChanged);
+        }
         let now = self.now_ms();
         self.evaluate(now);
+    }
+
+    fn on_display_change(&mut self) {
+        self.measured = None;
+        self.dirty = true;
+        self.validate_taskbar_and_strip();
+        if !self.power.suspended {
+            let now = self.now_ms();
+            self.evaluate(now);
+        }
+        self.send_event(TaskbarEvent::DisplayChanged);
     }
 
     fn on_resume_timer(&mut self) {
@@ -1375,6 +1433,8 @@ impl HostState {
     /// Explorer reiniciou ou a barra mudou de HWND: limpa órfãs, zera geometria e histerese,
     /// recria a faixa (oculta) e emite `PlacementChanged(Hidden)` se preciso.
     fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>, device: Option<String>) {
+        self.drag = None;
+        self.drag_gap_dip = None;
         self.destroy_strip_and_tip();
         self.taskbar = new_taskbar;
         self.target_device = device;
@@ -1451,6 +1511,38 @@ impl HostState {
         if self.power.suspended || self.mode == PlacementMode::Hidden {
             return;
         }
+        if self.drag.is_some() {
+            let Some(taskbar) = self.taskbar else {
+                return;
+            };
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                return;
+            }
+            if !unsafe { ScreenToClient(taskbar, &mut cursor) }.as_bool() {
+                return;
+            }
+            let Some(tracker) = self.drag.as_mut() else {
+                return;
+            };
+            if !tracker.update(cursor.x, cursor.y) {
+                return;
+            }
+            let desired_left = tracker.desired_left(cursor.x);
+            let size = Size {
+                width: self.placement.width,
+                height: self.placement.height,
+            };
+            let gap = self.last_geometry.as_ref().and_then(|geometry| {
+                drag_gap_dip(&placement_input(geometry), size, desired_left, self.scale)
+            });
+            if let Some(gap) = gap {
+                self.drag_gap_dip = Some(gap.clamp(0, MAX_POSITION_DIP));
+            }
+            let now = self.now_ms();
+            self.evaluate(now);
+            return;
+        }
         if !self.tracking_mouse {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1496,8 +1588,45 @@ impl HostState {
         self.update_tooltip();
     }
 
-    fn on_left_button_up(&mut self, lparam: LPARAM) {
+    fn on_left_button_down(&mut self, hwnd: HWND, lparam: LPARAM) {
+        if self.power.suspended || self.mode == PlacementMode::Hidden || !self.has_placement {
+            return;
+        }
+        let (x, y) = mouse_position(lparam);
+        let px = self.placement.x.saturating_add(x);
+        let py = self.placement.y.saturating_add(y);
+        let _ = unsafe { SetCapture(hwnd) };
+        self.drag = Some(DragTracker::new(px, py, self.placement.x, self.scale));
+        self.drag_gap_dip = None;
+        self.clear_hover();
         self.hide_tip();
+    }
+
+    fn on_left_button_up(&mut self, _hwnd: HWND, lparam: LPARAM) {
+        self.hide_tip();
+        if let Some(tracker) = self.drag.take() {
+            let _ = unsafe { ReleaseCapture() };
+            if tracker.is_dragging() {
+                let gap = self
+                    .drag_gap_dip
+                    .take()
+                    .unwrap_or(0)
+                    .clamp(0, MAX_POSITION_DIP);
+                if let Some(device) = self.target_device.clone() {
+                    self.placement_settings
+                        .positions
+                        .insert(device.clone(), gap);
+                    self.send_event(TaskbarEvent::PositionChanged {
+                        monitor: device,
+                        gap_dip: gap,
+                    });
+                }
+                let now = self.now_ms();
+                self.evaluate(now);
+                return;
+            }
+            self.drag_gap_dip = None;
+        }
         let (x, y) = mouse_position(lparam);
         let hit = self
             .layout
@@ -1505,6 +1634,30 @@ impl HostState {
             .and_then(|layout| layout.hit_test(x, y));
         if let Some(kind) = hit.and_then(|index| self.model.kind_at(index)) {
             self.send_event(TaskbarEvent::SegmentClicked(kind));
+        }
+    }
+
+    fn on_capture_changed(&mut self) {
+        if self.drag.take().is_some() {
+            self.drag_gap_dip = None;
+            let now = self.now_ms();
+            self.evaluate(now);
+        }
+    }
+
+    fn reset_position(&mut self) {
+        self.drag_gap_dip = None;
+        let device = self.target_device.clone();
+        if let Some(device) = &device {
+            self.placement_settings.positions.insert(device.clone(), 0);
+        }
+        let now = self.now_ms();
+        self.evaluate(now);
+        if let Some(device) = device {
+            self.send_event(TaskbarEvent::PositionChanged {
+                monitor: device,
+                gap_dip: 0,
+            });
         }
     }
 

@@ -230,7 +230,7 @@ fn wait_event(
             return None;
         }
         match receiver.recv_timeout(remaining) {
-            Ok(event) if predicate(event) => return Some(event),
+            Ok(event) if predicate(event.clone()) => return Some(event),
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return None,
         }

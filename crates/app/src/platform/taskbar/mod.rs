@@ -33,7 +33,7 @@ impl From<&TrayConfig> for TaskbarPlacement {
 /// Eventos da faixa para o coordenador (backend).
 ///
 /// `PlacementChanged` só é emitido quando o modo estabilizado muda.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskbarEvent {
     PlacementChanged(PlacementMode),
     SegmentClicked(IndicatorKind),
@@ -41,6 +41,13 @@ pub enum TaskbarEvent {
     RefreshRequested,
     QuitRequested,
     HoverChanged(Option<IndicatorKind>),
+    /// A faixa foi solta após arrasto no monitor indicado; distância em DIP até a bandeja.
+    PositionChanged {
+        monitor: String,
+        gap_dip: i32,
+    },
+    /// O usuário pediu "Redefinir posição" no menu de contexto.
+    ResetPositionRequested,
     /// O sistema retomou de suspensão; o coordenador agenda a atualização coordenada.
     Resumed,
     /// O conjunto de monitores/área de trabalho mudou; o coordenador republica o snapshot.
