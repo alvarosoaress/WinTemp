@@ -202,14 +202,55 @@ fn sensor_indicator(kind: IndicatorKind, state: &ReadingState) -> IndicatorView 
     }
 }
 
-fn weather_indicator(view: &WeatherView) -> IndicatorView {
-    let detail = if !view.description.trim().is_empty() {
-        view.description.clone()
+/// Horário local (`HH:mm`) de uma leitura, deslocado pelo fuso do clima.
+pub fn format_updated_hhmm(fetched_at_unix: i64, utc_offset_seconds: i32) -> String {
+    let local = fetched_at_unix
+        .saturating_add(i64::from(utc_offset_seconds))
+        .rem_euclid(86_400);
+    format!("{:02}:{:02}", local / 3_600, (local % 3_600) / 60)
+}
+
+/// Sufixo de atualização/frescor para a descrição do clima.
+///
+/// `None` quando não há horário (`Freshness::Missing`). Para dados velhos o
+/// marcador (`Desatualizado` / `Muito desatualizado`) vem antes do horário.
+pub fn weather_freshness_note(
+    fetched_at_unix: i64,
+    utc_offset_seconds: i32,
+    freshness: Freshness,
+) -> Option<String> {
+    let time = format_updated_hhmm(fetched_at_unix, utc_offset_seconds);
+    match freshness {
+        Freshness::Missing => None,
+        Freshness::Fresh => Some(format!("Atualizado às {time}")),
+        Freshness::Stale => Some(format!("Desatualizado · Atualizado às {time}")),
+        Freshness::VeryOld => Some(format!("Muito desatualizado · Atualizado às {time}")),
+    }
+}
+
+/// Garante que a dica de um indicador de clima velho não pareça atual.
+fn ensure_weather_freshness_note(base: String, freshness: Freshness) -> String {
+    let lower = base.to_lowercase();
+    match freshness {
+        Freshness::Stale if !lower.contains("desatualizado") => {
+            format!("{base} · Desatualizado")
+        }
+        Freshness::VeryOld if !lower.contains("muito desatualizado") => {
+            format!("{base} · Muito desatualizado")
+        }
+        _ => base,
+    }
+}
+
+pub(crate) fn weather_indicator(view: &WeatherView) -> IndicatorView {
+    let base = if !view.description.trim().is_empty() {
+        view.description.trim().to_string()
     } else if !view.label.trim().is_empty() {
-        view.label.clone()
+        view.label.trim().to_string()
     } else {
         "Clima indisponível".to_string()
     };
+    let detail = ensure_weather_freshness_note(base, view.freshness);
     let (text, state) = match view.state {
         IndicatorState::Ok | IndicatorState::Stale => match view.temp_c {
             Some(temp) if temp.is_finite() => (format_temp_strip(temp), view.state),
@@ -533,7 +574,11 @@ pub fn weather_ready(
     } else {
         IndicatorState::Stale
     };
-    let description = format!("{label} · {}", format_temp_full(weather.temp_c));
+    let description =
+        match weather_freshness_note(fetched_at_unix, weather.utc_offset_seconds, freshness) {
+            Some(note) => format!("{label} · {} · {note}", format_temp_full(weather.temp_c)),
+            None => format!("{label} · {}", format_temp_full(weather.temp_c)),
+        };
     WeatherView {
         state,
         temp_c: Some(weather.temp_c),
@@ -1630,5 +1675,76 @@ mod tests {
         assert_eq!(view.temp_c, Some(28.0));
         assert_eq!(view.updated_at_unix, Some(100));
         assert_eq!(WEATHER_CACHE_SCHEMA, 1);
+        assert!(
+            view.description.contains("Muito desatualizado"),
+            "{}",
+            view.description
+        );
+        assert!(
+            view.description.contains("Atualizado às"),
+            "{}",
+            view.description
+        );
+    }
+
+    #[test]
+    fn weather_description_and_indicator_detail_carry_freshness_and_update_time() {
+        // 1_700_000_000 UTC = 2023-11-14 22:13:20; com -03:00 => 19:13.
+        assert_eq!(format_updated_hhmm(1_700_000_000, -3 * 3600), "19:13");
+        let now = weather_now(28.0);
+        let fresh = weather_ready(Some(&manual_place()), &now, 1_700_000_000, Freshness::Fresh);
+        assert_eq!(fresh.description, "Céu limpo · 28 °C · Atualizado às 19:13");
+        let fresh_indicator = weather_indicator(&fresh);
+        assert_eq!(fresh_indicator.state, IndicatorState::Ok);
+        assert_eq!(fresh_indicator.detail, fresh.description);
+
+        let stale = weather_ready(Some(&manual_place()), &now, 1_700_000_000, Freshness::Stale);
+        assert_eq!(
+            stale.description,
+            "Céu limpo · 28 °C · Desatualizado · Atualizado às 19:13"
+        );
+        let stale_indicator = weather_indicator(&stale);
+        assert_eq!(stale_indicator.state, IndicatorState::Stale);
+        assert!(stale_indicator.detail.contains("Desatualizado"));
+        assert!(stale_indicator.detail.contains("Atualizado às 19:13"));
+
+        let very_old = weather_ready(
+            Some(&manual_place()),
+            &now,
+            1_700_000_000,
+            Freshness::VeryOld,
+        );
+        assert_eq!(
+            very_old.description,
+            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
+        );
+        let old_indicator = weather_indicator(&very_old);
+        assert_eq!(old_indicator.state, IndicatorState::Stale);
+        assert!(old_indicator.detail.contains("Muito desatualizado"));
+        assert!(old_indicator.detail.contains("Atualizado às 19:13"));
+    }
+
+    #[test]
+    fn weather_indicator_appends_stale_marker_when_description_lacks_it() {
+        // Snapshots/descrições antigas ou construídas sem nota ainda recebem o marcador.
+        let mut view = test_weather_view();
+        view.description = "Céu limpo · 28 °C".to_string();
+        view.freshness = Freshness::Stale;
+        view.state = IndicatorState::Stale;
+        let stale = weather_indicator(&view);
+        assert_eq!(stale.detail, "Céu limpo · 28 °C · Desatualizado");
+
+        view.freshness = Freshness::VeryOld;
+        let old = weather_indicator(&view);
+        assert_eq!(old.detail, "Céu limpo · 28 °C · Muito desatualizado");
+
+        // Não duplica o marcador quando a descrição já o traz.
+        view.description =
+            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13".to_string();
+        let old = weather_indicator(&view);
+        assert_eq!(
+            old.detail,
+            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
+        );
     }
 }

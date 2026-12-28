@@ -10,7 +10,7 @@ use crate::assets::{icon_kind_path, weather_icon_path};
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
-    ControlKey, PREVIEW_EMPTY_TEXT, preview_items, reading_state_text, reading_value_c,
+    ControlKey, PREVIEW_EMPTY_TEXT, ViewModel, preview_items, reading_state_text, reading_value_c,
     reading_value_text, weather_row_state, weather_row_value,
 };
 use crate::views::{card, section_title, temperature_color};
@@ -420,6 +420,30 @@ pub(crate) fn format_countdown(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// Estado do botão “Atualizar agora”.
+///
+/// O botão só fica desabilitado enquanto um pedido de atualização está pendente.
+/// O descanso de 5 min vale apenas para a tentativa de clima: os sensores continuam
+/// atualizando no clique, e o tempo restante aparece como texto secundário.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefreshControl {
+    pub label: &'static str,
+    pub secondary: Option<String>,
+    pub enabled: bool,
+}
+
+pub(crate) fn refresh_control(view: &ViewModel, now_ms: i64) -> RefreshControl {
+    let pending = view.is_pending(&ControlKey::RefreshNow);
+    let secondary = view
+        .refresh_remaining_secs(now_ms)
+        .map(|secs| format!("Clima em descanso · {}", format_countdown(secs)));
+    RefreshControl {
+        label: "Atualizar agora",
+        secondary,
+        enabled: !pending,
+    }
+}
+
 pub(crate) fn render(
     app: &mut PanelApp,
     snapshot: &AppSnapshot,
@@ -489,18 +513,13 @@ pub(crate) fn render(
     );
 
     let now_ms = app.now_ms();
-    let remaining = app.view.refresh_remaining_secs(now_ms);
-    let pending_refresh = app.view.is_pending(&ControlKey::RefreshNow);
-    let refresh_disabled = remaining.is_some() || pending_refresh;
-    let refresh_label = match remaining {
-        Some(secs) => format!("Atualizar em {}", format_countdown(secs)),
-        None => "Atualizar agora".to_string(),
-    };
+    let control = refresh_control(&app.view, now_ms);
+    let refresh_disabled = !control.enabled;
     let refresh_focus = app.handle("refresh-now", cx);
     let refresh_button = button(
         "refresh-now",
-        refresh_label.clone(),
-        refresh_label,
+        control.label,
+        control.label,
         ButtonVariant::Primary,
         ButtonSize::Large,
         palette,
@@ -514,6 +533,24 @@ pub(crate) fn render(
         UiCommand::RefreshNow { kind: None },
         cx,
     );
+    let mut refresh_row = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(12.0));
+    if let Some(secondary) = control.secondary {
+        refresh_row = refresh_row.child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_size(px(12.5))
+                .line_height(px(18.0))
+                .text_color(palette.text_secondary)
+                .child(secondary),
+        );
+    }
+    refresh_row = refresh_row.child(refresh_button);
 
     sections.push(
         div()
@@ -528,7 +565,7 @@ pub(crate) fn render(
                     .child(sensors_row)
                     .child(div().h(px(1.0)).w_full().bg(palette.border))
                     .child(weather_row)
-                    .child(div().w_full().flex().justify_end().child(refresh_button)),
+                    .child(refresh_row),
             )
             .into_any_element(),
     );
@@ -540,4 +577,73 @@ pub(crate) fn render(
         .gap(px(20.0))
         .children(sections)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view_model::ToastTone;
+    use monitor_core::ui_ipc::UiValue;
+
+    #[test]
+    fn refresh_control_during_weather_cooldown_stays_enabled_and_shows_secondary_text() {
+        let t = 1_000_000;
+        let mut view = ViewModel::new(None, t);
+        view.note_command_sent(1, UiCommand::RefreshNow { kind: None }, t);
+        view.note_command_result(
+            1,
+            Ok(UiValue::Refreshed {
+                sensors_updated: true,
+                weather_updated: true,
+                weather_retry_after_secs: None,
+            }),
+            t,
+        );
+        // Descanso de 5 min ativo: botão continua habilitado com rótulo fixo e
+        // contagem apenas como texto secundário.
+        let control = refresh_control(&view, t);
+        assert_eq!(control.label, "Atualizar agora");
+        assert!(control.enabled);
+        assert_eq!(
+            control.secondary.as_deref(),
+            Some("Clima em descanso · 5:00")
+        );
+        let later = refresh_control(&view, t + 4_000);
+        assert_eq!(later.secondary.as_deref(), Some("Clima em descanso · 4:56"));
+        assert!(later.enabled);
+
+        // Clique durante o descanso: não há bloqueio por pendência; o comando é
+        // aceito, os sensores atualizam e o clima continua em descanso.
+        assert!(!view.is_pending(&ControlKey::RefreshNow));
+        let click_time = t + 10_000;
+        view.note_command_sent(2, UiCommand::RefreshNow { kind: None }, click_time);
+        let pending = refresh_control(&view, click_time);
+        assert!(!pending.enabled, "só fica desabilitado enquanto pendente");
+        view.note_command_result(
+            2,
+            Ok(UiValue::Refreshed {
+                sensors_updated: true,
+                weather_updated: false,
+                weather_retry_after_secs: Some(290),
+            }),
+            click_time,
+        );
+        assert_eq!(
+            view.toast()
+                .map(|toast| (toast.tone, toast.message.as_str())),
+            Some((ToastTone::Info, "Sensores atualizados; clima em descanso"))
+        );
+        let after_click = refresh_control(&view, click_time);
+        assert!(after_click.enabled);
+        assert_eq!(
+            after_click.secondary.as_deref(),
+            Some("Clima em descanso · 4:50")
+        );
+        // O botão volta a "Atualizar agora" e some o texto secundário quando o
+        // descanso termina.
+        let ended = refresh_control(&view, click_time + 290_000);
+        assert_eq!(ended.label, "Atualizar agora");
+        assert_eq!(ended.secondary, None);
+        assert!(ended.enabled);
+    }
 }

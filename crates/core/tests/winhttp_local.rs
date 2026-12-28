@@ -160,6 +160,44 @@ fn winhttp_local_reads_retry_after_on_429() {
 }
 
 #[test]
+fn winhttp_local_does_not_follow_redirects_to_another_host() {
+    // Servidor de destino: não pode receber nenhuma conexão.
+    let target = TcpListener::bind("127.0.0.1:0").expect("bind destino");
+    let target_addr = target.local_addr().expect("endereço destino");
+    target.set_nonblocking(true).unwrap();
+
+    let location = format!("http://{target_addr}/roubado?lat=-23.55&lon=-46.63");
+    let server = spawn_server(
+        http_response("302 Found", &[("Location", location.as_str())], b""),
+        Duration::ZERO,
+        false,
+    );
+    let client = WinHttpClient::new(Duration::from_secs(3), Duration::from_secs(8));
+    let url = format!(
+        "http://{}/v1/forecast?latitude=-23.5500&longitude=-46.6300",
+        server.addr
+    );
+    let response = client
+        .get(&url, &[])
+        .expect("302 deve voltar como resposta, sem seguir o redirecionamento");
+    assert_eq!(response.status, 302, "{:?}", response.headers);
+    assert_eq!(response.body, b"");
+    server.handle.join().unwrap();
+
+    // O destino do Location nunca foi conectado.
+    let mut buf = [0u8; 512];
+    match target.accept() {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok((mut stream, _)) => {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.read(&mut buf);
+            panic!("redirecionamento foi seguido até o outro host");
+        }
+        Err(error) => panic!("erro inesperado no listener destino: {error}"),
+    }
+}
+
+#[test]
 fn winhttp_local_times_out_after_total_timeout() {
     let server = spawn_server(
         http_response("200 OK", &[], b"{}"),

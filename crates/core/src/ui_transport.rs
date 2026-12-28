@@ -129,7 +129,10 @@ mod imp {
             if needed == 0 {
                 return Err(WindowsError::from_thread().into());
             }
-            let mut buffer = vec![0u8; needed as usize];
+            // `TOKEN_USER` contém ponteiros (alinhamento 8 em x64): usa words de u64
+            // em vez de `Vec<u8>` para o buffer ter alinhamento suficiente antes do cast.
+            let words = (needed as usize).div_ceil(size_of::<u64>());
+            let mut buffer = vec![0u64; words];
             GetTokenInformation(
                 token.0,
                 TokenUser,

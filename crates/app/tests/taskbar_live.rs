@@ -16,6 +16,11 @@ use monitor_de_barra::platform::taskbar::strip::STRIP_CLASS;
 use monitor_de_barra::platform::taskbar::{TaskbarEvent, TaskbarHandle};
 use monitor_de_barra::render::StripModel;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEINPUT, SendInput, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetParent, GetWindowRect,
     IsWindowVisible, PostMessageW, SetCursorPos, WM_CLOSE, WM_RBUTTONUP,
@@ -175,6 +180,44 @@ fn open_context_menu(strip: HWND) {
     thread::sleep(Duration::from_millis(350));
 }
 
+fn send_mouse_button(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) -> u32 {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) }
+}
+
+fn send_escape() {
+    let mut inputs = Vec::new();
+    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_ESCAPE,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 fn wait_event(
     receiver: &Receiver<TaskbarEvent>,
     timeout: Duration,
@@ -280,6 +323,59 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
         1,
         "não pode duplicar a faixa"
     );
+
+    // Hover e cliques numa área VAZIA do segmento (não sobre ícone/texto): a janela
+    // em camadas só recebe mouse onde o alfa > 0, então isto prova o preenchimento
+    // de hit-test do segmento. ~7 px à direita da borda esquerda: depois do padding
+    // externo (4 DIP) e antes do ícone (que começa em 10 DIP), em escala 1.0.
+    let mut rect = RECT::default();
+    assert!(unsafe { GetWindowRect(strip, &mut rect) }.is_ok());
+    let height = rect.bottom - rect.top;
+    let blank_x = rect.left + ((height * 7) / 32).max(6);
+    let blank_y = (rect.top + rect.bottom) / 2;
+    while receiver.try_recv().is_ok() {}
+    let moved = unsafe { SetCursorPos(blank_x, blank_y) };
+    assert!(moved.is_ok(), "SetCursorPos falhou");
+    let hover = wait_event(&receiver, Duration::from_secs(2), |event| {
+        matches!(event, TaskbarEvent::HoverChanged(Some(IndicatorKind::Gpu)))
+    });
+    assert!(
+        hover.is_some(),
+        "hover em área vazia do segmento GPU não chegou (alfa 0?)"
+    );
+    let clicked = {
+        let down = send_mouse_button(MOUSEEVENTF_LEFTDOWN);
+        let up = send_mouse_button(MOUSEEVENTF_LEFTUP);
+        assert_eq!((down, up), (1, 1), "SendInput do clique esquerdo falhou");
+        wait_event(&receiver, Duration::from_secs(2), |event| {
+            matches!(event, TaskbarEvent::SegmentClicked(IndicatorKind::Gpu))
+        })
+    };
+    assert!(
+        clicked.is_some(),
+        "clique esquerdo em área vazia do segmento GPU não chegou"
+    );
+    println!("Hover e clique esquerdo em área vazia do segmento GPU: OK");
+
+    // Clique direito na mesma área vazia abre o menu nativo; Esc fecha.
+    let _ = send_mouse_button(MOUSEEVENTF_RIGHTDOWN);
+    let _ = send_mouse_button(MOUSEEVENTF_RIGHTUP);
+    thread::sleep(Duration::from_millis(350));
+    let menu = unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) };
+    assert!(
+        menu.is_ok(),
+        "clique direito em área vazia não abriu o menu nativo"
+    );
+    send_escape();
+    assert!(
+        wait_until(Duration::from_secs(2), || unsafe {
+            FindWindowW(w!("#32768"), PCWSTR::null()).is_err()
+        }),
+        "menu nativo não fechou com Esc"
+    );
+    println!("Clique direito em área vazia do segmento GPU abriu o menu: OK");
+    // Move o cursor para fora da faixa antes de continuar.
+    let _ = unsafe { SetCursorPos(10, 10) };
 
     // Encerramento gracioso destrói a faixa e não deixa janela MonitorDeBarra.*.
     handle.shutdown();

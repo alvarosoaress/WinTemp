@@ -4,10 +4,11 @@
 //! thread. `LocationSetting::Unset` nunca chama rede; `Manual` usa o lugar salvo sem
 //! HTTP; só `Ip` passa pelos provedores de IP, reutilizando o lugar por 24 h.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,9 +16,9 @@ use monitor_core::config::{LocationSetting, Place, PlaceSource, RefreshConfig};
 use monitor_core::net::HttpClient;
 use monitor_core::ui_ipc::WeatherView;
 use monitor_core::weather::{
-    STALE_AFTER_SECS, VERY_OLD_AFTER_SECS, WEATHER_ATTRIBUTION, WEATHER_CACHE_SCHEMA, WeatherCache,
-    WeatherEngine, WeatherError, WeatherNow, WeatherProviderId, age_state, backoff_delay,
-    jitter_factor_now,
+    MAX_RETRY_AFTER_SECS, STALE_AFTER_SECS, VERY_OLD_AFTER_SECS, WEATHER_ATTRIBUTION,
+    WEATHER_CACHE_SCHEMA, WeatherCache, WeatherEngine, WeatherError, WeatherNow, WeatherProviderId,
+    age_state, backoff_delay, jitter_factor_now,
 };
 
 use crate::state::{weather_loading, weather_needs_location, weather_offline, weather_ready};
@@ -165,6 +166,12 @@ struct WorkerState {
     force_fetch: bool,
     next_fetch_at: Option<i64>,
     last_emitted: Option<WeatherView>,
+    /// Incrementada quando a localização efetiva muda; resultados de fetches
+    /// iniciados com geração anterior são descartados.
+    generation: u64,
+    /// Força a publicação do estado atual (ex.: `Loading`/`needs-location`) antes
+    /// de um fetch imediato, para não deixar o clima da localização antiga na tela.
+    announce: bool,
 }
 
 fn unix_now() -> i64 {
@@ -289,6 +296,8 @@ impl WorkerState {
             force_fetch: false,
             next_fetch_at: None,
             last_emitted: None,
+            generation: 0,
+            announce: false,
         }
     }
 
@@ -371,6 +380,15 @@ impl WorkerState {
         self.configured = true;
         self.location = location.clone();
         self.refresh = refresh;
+        if location_changed || first {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        // Numa troca de localização já configurada (fora do modo fake, que busca na
+        // hora), publica imediatamente `Loading`, o cache da nova localização ou
+        // `Localização não definida` antes de qualquer fetch poder bloquear em HTTP.
+        if !first && location_changed && !self.fake {
+            self.announce = true;
+        }
 
         if self.fake {
             if location_changed || first {
@@ -464,7 +482,9 @@ impl WorkerState {
     fn schedule_failure(&mut self, error: &WeatherError, now: i64) {
         let mut delay = backoff_delay(self.failures, jitter_factor_now());
         if let Some(retry_after) = error.retry_after_secs() {
-            delay = delay.max(Duration::from_secs(retry_after));
+            // Defesa extra além do parser: nenhum Retry-After passa do teto de 30 min.
+            let capped = retry_after.min(MAX_RETRY_AFTER_SECS as u64);
+            delay = delay.max(Duration::from_secs(capped));
         }
         let secs = delay
             .as_secs()
@@ -478,33 +498,33 @@ impl WorkerState {
         }
     }
 
-    fn perform_fetch(&mut self, now: i64, updates: &Sender<WeatherView>) {
+    fn perform_fake_fetch(&mut self, now: i64, updates: &Sender<WeatherView>) {
         self.force_fetch = false;
-        if self.fake {
-            let place = match &self.location {
-                LocationSetting::Manual { place } => Some(place.clone()),
-                LocationSetting::Ip => Some(fake_ip_place()),
-                LocationSetting::Unset => None,
-            };
-            let weather = fake_weather(now);
-            self.cached = Some(Cached {
-                place: place.clone(),
-                weather: weather.clone(),
-                fetched_at_unix: now,
-                located_at_unix: now,
-            });
-            self.failures = 0;
-            let interval_secs = i64::from(self.refresh.weather_mins.max(1)) * 60;
-            self.next_fetch_at = Some(now.saturating_add(interval_secs));
-            let freshness = age_state(Some(now), now);
-            let view = weather_ready(place.as_ref(), &weather, now, freshness);
-            self.emit(view, updates);
-            return;
-        }
+        let place = match &self.location {
+            LocationSetting::Manual { place } => Some(place.clone()),
+            LocationSetting::Ip => Some(fake_ip_place()),
+            LocationSetting::Unset => None,
+        };
+        let weather = fake_weather(now);
+        self.cached = Some(Cached {
+            place: place.clone(),
+            weather: weather.clone(),
+            fetched_at_unix: now,
+            located_at_unix: now,
+        });
+        self.failures = 0;
+        let interval_secs = i64::from(self.refresh.weather_mins.max(1)) * 60;
+        self.next_fetch_at = Some(now.saturating_add(interval_secs));
+        let freshness = age_state(Some(now), now);
+        let view = weather_ready(place.as_ref(), &weather, now, freshness);
+        self.emit(view, updates);
+    }
 
+    /// Faz a parte bloqueante (rede) do fetch real, sem alterar o estado publicado.
+    fn run_fetch(&mut self, now: i64) -> FetchOutcome {
+        self.force_fetch = false;
         if matches!(self.location, LocationSetting::Unset) {
-            self.next_fetch_at = None;
-            return;
+            return FetchOutcome::Skipped;
         }
 
         let location = self.location.clone();
@@ -514,15 +534,8 @@ impl WorkerState {
         };
         let place = match resolved {
             Ok(Some(place)) => place,
-            Ok(None) => {
-                self.next_fetch_at = None;
-                return;
-            }
-            Err(error) => {
-                self.failures = self.failures.saturating_add(1);
-                self.schedule_failure(&error, now);
-                return;
-            }
+            Ok(None) => return FetchOutcome::Skipped,
+            Err(error) => return FetchOutcome::Failed(error),
         };
 
         let fetched = match &mut self.mode {
@@ -530,7 +543,22 @@ impl WorkerState {
             Mode::Fake => unreachable!(),
         };
         match fetched {
-            Ok(weather) => {
+            Ok(weather) => FetchOutcome::Ready { place, weather },
+            Err(error) => FetchOutcome::Failed(error),
+        }
+    }
+
+    /// Aplica o resultado de `run_fetch` se a geração de configuração ainda for a mesma.
+    fn commit_fetch(&mut self, outcome: FetchOutcome, now: i64) {
+        match outcome {
+            FetchOutcome::Skipped => {
+                self.next_fetch_at = None;
+            }
+            FetchOutcome::Failed(error) => {
+                self.failures = self.failures.saturating_add(1);
+                self.schedule_failure(&error, now);
+            }
+            FetchOutcome::Ready { place, weather } => {
                 let located_at_unix = match &self.cached {
                     Some(cached)
                         if cached
@@ -553,7 +581,7 @@ impl WorkerState {
                     let _ = engine.save_cache(&cache);
                 }
                 self.cached = Some(Cached {
-                    place: Some(place.clone()),
+                    place: Some(place),
                     weather,
                     fetched_at_unix: now,
                     located_at_unix,
@@ -561,10 +589,6 @@ impl WorkerState {
                 self.failures = 0;
                 let interval_secs = i64::from(self.refresh.weather_mins.max(1)) * 60;
                 self.next_fetch_at = Some(now.saturating_add(interval_secs));
-            }
-            Err(error) => {
-                self.failures = self.failures.saturating_add(1);
-                self.schedule_failure(&error, now);
             }
         }
     }
@@ -591,56 +615,107 @@ impl WorkerState {
     }
 }
 
-enum Woke {
-    Command(WeatherCommand),
-    Timeout,
-    Closed,
+enum FetchOutcome {
+    /// Nada a fazer (por exemplo, sem localização).
+    Skipped,
+    /// Falha ao resolver a localização ou buscar o clima.
+    Failed(WeatherError),
+    /// Clima obtido para o lugar resolvido.
+    Ready { place: Place, weather: WeatherNow },
+}
+
+/// Aplica um comando; devolve `false` quando o worker deve encerrar.
+fn handle_command(state: &mut WorkerState, command: WeatherCommand) -> bool {
+    match command {
+        WeatherCommand::Configure { location, refresh } => {
+            state.configure(location, refresh, unix_now());
+        }
+        WeatherCommand::RefreshNow => state.request_refresh(),
+        WeatherCommand::Search { query, reply } => {
+            let result = state.search(&query);
+            let _ = reply.send(result);
+        }
+        WeatherCommand::Shutdown => return false,
+    }
+    true
 }
 
 fn worker_loop(mode: Mode, updates: Sender<WeatherView>, rx: Receiver<WeatherCommand>) {
     let mut state = WorkerState::new(mode);
+    // Comandos que chegaram durante um fetch bloqueado e não podem ser aplicados
+    // antes de confirmar o resultado (busca e encerramento).
+    let mut deferred: VecDeque<WeatherCommand> = VecDeque::new();
     loop {
         let now = unix_now();
         let due = state.next_action(now);
         let fetch_now = due.is_some_and(|at| at <= now) && state.fetch_due(now);
-        // Sem cache não vale a pena publicar "carregando" antes de um fetch imediato.
-        if (state.cached.is_some() || !fetch_now) && !state.emit_current(now, &updates) {
+        // Sem cache não vale a pena publicar "carregando" antes de um fetch imediato,
+        // exceto quando `announce` marca uma troca de localização que precisa apagar
+        // o clima antigo na hora.
+        if (state.announce || state.cached.is_some() || !fetch_now)
+            && !state.emit_current(now, &updates)
+        {
             return;
+        }
+        state.announce = false;
+        if !deferred.is_empty() {
+            while let Some(command) = deferred.pop_front() {
+                if !handle_command(&mut state, command) {
+                    return;
+                }
+            }
+            continue;
         }
         if let Some(at) = due
             && at <= now
         {
             if fetch_now {
-                state.perform_fetch(now, &updates);
+                if state.fake {
+                    state.perform_fake_fetch(now, &updates);
+                } else {
+                    let generation = state.generation;
+                    let outcome = state.run_fetch(now);
+                    // Comandos enfileirados enquanto o HTTP estava bloqueado são
+                    // aplicados antes de confirmar o resultado: um `Configure` pode ter
+                    // mudado a localização (ou limpado) e tornado este fetch obsoleto.
+                    loop {
+                        match rx.try_recv() {
+                            Ok(WeatherCommand::Configure { location, refresh }) => {
+                                state.configure(location, refresh, unix_now());
+                            }
+                            Ok(WeatherCommand::RefreshNow) => state.request_refresh(),
+                            Ok(other) => deferred.push_back(other),
+                            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+                        }
+                    }
+                    if state.generation == generation {
+                        state.commit_fetch(outcome, now);
+                    }
+                }
             }
             continue;
         }
-        let woke = match due {
+        match due {
             Some(at) => {
                 let wait = Duration::from_secs((at - now).max(1) as u64);
                 match rx.recv_timeout(wait) {
-                    Ok(command) => Woke::Command(command),
-                    Err(RecvTimeoutError::Timeout) => Woke::Timeout,
-                    Err(RecvTimeoutError::Disconnected) => Woke::Closed,
+                    Ok(command) => {
+                        if !handle_command(&mut state, command) {
+                            return;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
             None => match rx.recv() {
-                Ok(command) => Woke::Command(command),
-                Err(_) => Woke::Closed,
+                Ok(command) => {
+                    if !handle_command(&mut state, command) {
+                        return;
+                    }
+                }
+                Err(_) => return,
             },
-        };
-        match woke {
-            Woke::Timeout => continue,
-            Woke::Closed => return,
-            Woke::Command(WeatherCommand::Shutdown) => return,
-            Woke::Command(WeatherCommand::Configure { location, refresh }) => {
-                state.configure(location, refresh, now);
-            }
-            Woke::Command(WeatherCommand::RefreshNow) => state.request_refresh(),
-            Woke::Command(WeatherCommand::Search { query, reply }) => {
-                let result = state.search(&query);
-                let _ = reply.send(result);
-            }
         }
     }
 }
@@ -745,9 +820,36 @@ mod tests {
         }
     }
 
+    fn other_place() -> Place {
+        Place {
+            name: "Rio de Janeiro".to_string(),
+            admin1: Some("Rio de Janeiro".to_string()),
+            country_code: Some("BR".to_string()),
+            latitude: -22.91,
+            longitude: -43.17,
+            timezone: Some("America/Sao_Paulo".to_string()),
+            source: PlaceSource::Manual,
+        }
+    }
+
+    fn open_meteo_with_temp(temp: f32) -> HttpResponse {
+        json_response(&OPEN_METEO_FIXTURE.replace(
+            "\"temperature_2m\": 29.3",
+            &format!("\"temperature_2m\": {temp}"),
+        ))
+    }
+
     fn recv_view(rx: &Receiver<WeatherView>) -> WeatherView {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("view de clima")
+    }
+
+    fn drain_views(rx: &Receiver<WeatherView>, wait: Duration) -> Vec<WeatherView> {
+        let mut views = Vec::new();
+        while let Ok(view) = rx.recv_timeout(wait) {
+            views.push(view);
+        }
+        views
     }
 
     #[test]
@@ -901,6 +1003,242 @@ mod tests {
             );
             assert!(!urls[2].contains("ipwho"), "{urls:?}");
         }
+        worker.shutdown();
+    }
+
+    #[test]
+    fn location_change_without_matching_cache_emits_loading_before_blocked_fetch() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let client = RecordingClient::new(calls.clone(), move |url| {
+            if url.contains("latitude=-22.91") {
+                if let Ok(sender) = entered_tx.lock() {
+                    let _ = sender.send(());
+                }
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+                Ok(open_meteo_with_temp(17.0))
+            } else {
+                Ok(open_meteo_with_temp(29.3))
+            }
+        });
+        let dir = TempDir::new("location-change-loading");
+        let cache_path = dir.path().join("weather-cache.json");
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn(client, cache_path.clone(), tx);
+        worker.configure(
+            LocationSetting::Manual {
+                place: manual_place(),
+            },
+            RefreshConfig::default(),
+        );
+        let first = recv_view(&rx);
+        assert_eq!(
+            first.place.as_ref().map(|place| place.name.as_str()),
+            Some("São Paulo")
+        );
+        assert_eq!(first.temp_c, Some(29.3));
+
+        // Troca para outro lugar sem cache: o clima antigo não pode continuar na tela
+        // enquanto o HTTP do novo lugar está bloqueado.
+        worker.configure(
+            LocationSetting::Manual {
+                place: other_place(),
+            },
+            RefreshConfig::default(),
+        );
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker entrou no HTTP do novo lugar");
+        let loading = recv_view(&rx);
+        assert_eq!(loading.state, IndicatorState::Loading);
+        assert_eq!(loading.temp_c, None);
+        assert_eq!(loading.place, None);
+        assert_eq!(loading.label, "Carregando");
+
+        release_tx.send(()).expect("liberar HTTP");
+        let final_view = recv_view(&rx);
+        assert_eq!(
+            final_view.place.as_ref().map(|place| place.name.as_str()),
+            Some("Rio de Janeiro")
+        );
+        assert_eq!(final_view.temp_c, Some(17.0));
+        assert_eq!(final_view.state, IndicatorState::Ok);
+        let extra = drain_views(&rx, Duration::from_millis(80));
+        assert!(
+            extra.is_empty(),
+            "não pode reaparecer o clima antigo: {extra:?}"
+        );
+        let cache = load_cache(&cache_path).expect("cache gravado");
+        assert_eq!(cache.place.name, "Rio de Janeiro");
+        worker.shutdown();
+    }
+
+    #[test]
+    fn clear_location_during_blocked_fetch_discards_result_and_emits_needs_location() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let client = RecordingClient::new(calls.clone(), move |url| {
+            if url.contains("latitude=-22.91") {
+                if let Ok(sender) = entered_tx.lock() {
+                    let _ = sender.send(());
+                }
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+                Ok(open_meteo_with_temp(17.0))
+            } else {
+                Ok(open_meteo_with_temp(21.0))
+            }
+        });
+        let dir = TempDir::new("clear-during-fetch");
+        let cache_path = dir.path().join("weather-cache.json");
+        let now = unix_now();
+        // Cache fresca do lugar A: é o clima "antigo" visível antes da troca.
+        save_cache(
+            &cache_path,
+            &WeatherCache {
+                schema_version: WEATHER_CACHE_SCHEMA,
+                place: manual_place(),
+                located_at_unix: now,
+                weather: Some(fake_weather(now)),
+                fetched_at_unix: Some(now),
+            },
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn(client, cache_path.clone(), tx);
+        worker.configure(
+            LocationSetting::Manual {
+                place: manual_place(),
+            },
+            RefreshConfig::default(),
+        );
+        let cached = recv_view(&rx);
+        assert_eq!(cached.temp_c, Some(28.0));
+        assert_eq!(
+            cached.place.as_ref().map(|place| place.name.as_str()),
+            Some("São Paulo")
+        );
+
+        // Troca para B (sem cache) e, com o HTTP de B bloqueado, limpa a localização.
+        worker.configure(
+            LocationSetting::Manual {
+                place: other_place(),
+            },
+            RefreshConfig::default(),
+        );
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker entrou no HTTP de B");
+        let loading = recv_view(&rx);
+        assert_eq!(loading.state, IndicatorState::Loading);
+        assert_eq!(loading.temp_c, None);
+        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        std::thread::sleep(Duration::from_millis(40));
+        release_tx.send(()).expect("liberar HTTP de B");
+
+        let needs = recv_view(&rx);
+        assert_eq!(needs.temp_c, None);
+        assert_eq!(needs.place, None);
+        assert_eq!(needs.state, IndicatorState::Unavailable);
+        assert!(
+            needs.label.contains("Localização não definida"),
+            "{needs:?}"
+        );
+        let extra = drain_views(&rx, Duration::from_millis(100));
+        assert!(
+            extra
+                .iter()
+                .all(|view| view.place.is_none() && view.temp_c.is_none()),
+            "resultado antigo não pode aparecer: {extra:?}"
+        );
+        // O resultado descartado não sobrescreve o cache com o lugar B.
+        let cache = load_cache(&cache_path).expect("cache preservado");
+        assert_eq!(cache.place.name, "São Paulo");
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|url| url.contains("latitude=-22.91"))
+        );
+        worker.shutdown();
+    }
+
+    #[test]
+    fn stale_inflight_fetch_result_is_discarded_after_location_change() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let client = RecordingClient::new(calls.clone(), move |url| {
+            if url.contains("latitude=-23.55") {
+                if let Ok(sender) = entered_tx.lock() {
+                    let _ = sender.send(());
+                }
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+                Ok(open_meteo_with_temp(21.0))
+            } else {
+                Ok(open_meteo_with_temp(17.0))
+            }
+        });
+        let dir = TempDir::new("stale-inflight");
+        let cache_path = dir.path().join("weather-cache.json");
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn(client, cache_path.clone(), tx);
+        worker.configure(
+            LocationSetting::Manual {
+                place: manual_place(),
+            },
+            RefreshConfig::default(),
+        );
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker entrou no HTTP de A");
+        // A ainda está bloqueada; B é configurada e A retorna depois.
+        worker.configure(
+            LocationSetting::Manual {
+                place: other_place(),
+            },
+            RefreshConfig::default(),
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        release_tx.send(()).expect("liberar HTTP de A");
+
+        let loading = recv_view(&rx);
+        assert_eq!(loading.state, IndicatorState::Loading);
+        assert_eq!(loading.temp_c, None);
+        let final_view = recv_view(&rx);
+        assert_eq!(
+            final_view.place.as_ref().map(|place| place.name.as_str()),
+            Some("Rio de Janeiro")
+        );
+        assert_eq!(final_view.temp_c, Some(17.0));
+        let extra = drain_views(&rx, Duration::from_millis(100));
+        assert!(
+            extra
+                .iter()
+                .all(|view| view.place.as_ref().map(|p| p.name.as_str()) != Some("São Paulo")),
+            "resultado antigo de A não pode ser emitido: {extra:?}"
+        );
+        let cache = load_cache(&cache_path).expect("cache de B");
+        assert_eq!(cache.place.name, "Rio de Janeiro");
+        assert_eq!(cache.weather.as_ref().map(|w| w.temp_c), Some(17.0));
+        let urls = calls.lock().unwrap().clone();
+        assert_eq!(urls.len(), 2, "{urls:?}");
+        assert!(urls[0].contains("latitude=-23.55"), "{urls:?}");
+        assert!(urls[1].contains("latitude=-22.91"), "{urls:?}");
         worker.shutdown();
     }
 
@@ -1088,6 +1426,43 @@ mod tests {
             .expect("resposta da busca");
         assert!(result.is_err(), "503 deveria virar erro: {result:?}");
         worker.shutdown();
+    }
+
+    #[test]
+    fn retry_after_huge_is_clamped_and_backoff_cap_still_applies() {
+        let now = 1_000_000i64;
+        let mut state = WorkerState::new(Mode::Fake);
+        state.failures = 1;
+        // Mesmo que um erro chegue com Retry-After absurdo (sem passar pelo parser),
+        // o worker limita a espera a 1800 s; o backoff da 1ª falha (48–72 s) é menor.
+        state.schedule_failure(
+            &WeatherError::RateLimited {
+                retry_after_secs: Some(u64::MAX),
+            },
+            now,
+        );
+        assert_eq!(state.next_fetch_at, Some(now + 1800));
+        state.schedule_failure(
+            &WeatherError::Http {
+                status: 429,
+                retry_after_secs: Some(3600),
+            },
+            now,
+        );
+        assert_eq!(state.next_fetch_at, Some(now + 1800));
+
+        // O teto do backoff continua valendo com jitter (30 min * [0,8; 1,2]) e nunca
+        // regride para além dele quando o Retry-After é pequeno.
+        state.failures = 10;
+        state.schedule_failure(
+            &WeatherError::RateLimited {
+                retry_after_secs: Some(5),
+            },
+            now,
+        );
+        let at = state.next_fetch_at.expect("próximo fetch");
+        assert!(at >= now + 1800 * 4 / 5, "{at}");
+        assert!(at <= now + 1800 * 6 / 5, "{at}");
     }
 
     #[test]

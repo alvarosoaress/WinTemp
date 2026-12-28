@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use monitor_core::config::{Config, LocationSetting, RefreshConfig, TrayMode};
+use monitor_core::config::{Config, LocationSetting, PlaceSource, RefreshConfig, TrayMode};
 use monitor_core::config_store::{ConfigLoad, LoadStatus, StoreError};
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{IndicatorKind, PlacementMode, ReadingState};
@@ -33,7 +33,7 @@ use crate::setup_cpu::{self, SetupMode};
 use crate::state::{
     AppSnapshotInput, ConfigChange, HelperAction, HelperRequestOutcome, build_snapshot,
     derive_helper_status, helper_status_from_reading, plan_helper_request, validate_command,
-    weather_loading,
+    weather_loading, weather_needs_location,
 };
 use crate::tray::TrayCommand;
 use crate::workers::{
@@ -297,10 +297,11 @@ fn backend_thread(options: BackendOptions, tx: Sender<BackendEvent>, rx: Receive
     coordinator.boot(&mut ports);
 
     while let Ok(event) = rx.recv() {
-        if matches!(event, BackendEvent::Shutdown) {
+        let shutdown = matches!(event, BackendEvent::Shutdown);
+        coordinator.handle_event(event, &mut ports);
+        if shutdown {
             break;
         }
-        coordinator.handle_event(event, &mut ports);
     }
     ports.shutdown();
 }
@@ -351,8 +352,28 @@ impl RealPorts {
         std::fs::create_dir_all(&logs)
             .map_err(|error| format!("não foi possível criar a pasta de logs: {error}"))?;
         let target = std::fs::canonicalize(&logs).unwrap_or(logs);
+        // `canonicalize` devolve `\\?\C:\...`; o Explorer não abre bem caminhos
+        // verbatim, então remove o prefixo antes de chamar ShellExecuteW("explore").
+        let target = strip_verbatim_prefix(&target);
         shell_execute("explore", &target.to_string_lossy())
     }
+}
+
+/// Remove o prefixo verbatim `\\?\` de um caminho absoluto (`\\?\C:\...` vira
+/// `C:\...`; `\\?\UNC\servidor\share` vira `\\servidor\share`). Caminhos sem
+/// prefixo, relativos ou de dispositivo sem unidade ficam inalterados.
+pub fn strip_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 impl BackendPorts for RealPorts {
@@ -544,6 +565,8 @@ struct PendingSave {
     command_id: Option<u64>,
     sink: Option<UiSink>,
     candidate: Config,
+    /// `true` depois de entregue à thread de persistência (inclusive se ainda em voo).
+    submitted: bool,
 }
 
 struct PendingHelper {
@@ -648,6 +671,11 @@ impl Coordinator {
                 self.publish(ports);
             }
             BackendEvent::Weather(view) => {
+                // Descarta resultado atrasado de outra localização (ex.: evento que já
+                // estava no canal quando a configuração nova foi aplicada).
+                if !weather_matches_location(&self.config.weather.location, &view) {
+                    return;
+                }
                 if self.weather != view {
                     self.weather = view;
                     self.publish(ports);
@@ -668,7 +696,7 @@ impl Coordinator {
                 self.on_helper_finished(action, exit_code, ports);
             }
             BackendEvent::Resumed => ports.schedule_resume_refresh(),
-            BackendEvent::Shutdown => {}
+            BackendEvent::Shutdown => self.flush_pending_saves_on_shutdown(ports),
         }
     }
 
@@ -907,9 +935,11 @@ impl Coordinator {
             command_id: Some(command_id),
             sink: Some(sink),
             candidate,
+            submitted: false,
         });
         if send_now {
-            let front = self.pending_saves.front().expect("fila não vazia");
+            let front = self.pending_saves.front_mut().expect("fila não vazia");
+            front.submitted = true;
             ports.persist_save(front.request_id, front.candidate.clone());
         }
     }
@@ -927,10 +957,24 @@ impl Coordinator {
             command_id: None,
             sink: None,
             candidate,
+            submitted: false,
         });
         if send_now {
-            let front = self.pending_saves.front().expect("fila não vazia");
+            let front = self.pending_saves.front_mut().expect("fila não vazia");
+            front.submitted = true;
             ports.persist_save(front.request_id, front.candidate.clone());
+        }
+    }
+
+    /// Encerramento: entrega à persistência, em ordem, os candidatos que ainda não
+    /// tinham sido enviados (a fila é limitada a [`MAX_PENDING_SAVES`]). A thread de
+    /// persistência processa os `Save` antes do `Shutdown`, então o último candidato
+    /// (o mais recente) vence em disco.
+    fn flush_pending_saves_on_shutdown(&mut self, ports: &mut dyn BackendPorts) {
+        for pending in self.pending_saves.drain(..) {
+            if !pending.submitted {
+                ports.persist_save(pending.request_id, pending.candidate);
+            }
         }
     }
 
@@ -995,7 +1039,8 @@ impl Coordinator {
                 if let (Some(sink), Some(command_id)) = (&pending.sink, pending.command_id) {
                     self.reply(sink, command_id, Ok(UiValue::None));
                 }
-                if let Some(next) = self.pending_saves.front() {
+                if let Some(next) = self.pending_saves.front_mut() {
+                    next.submitted = true;
                     ports.persist_save(next.request_id, next.candidate.clone());
                 }
             }
@@ -1024,6 +1069,16 @@ impl Coordinator {
             ports.sensor_set_interval(Duration::from_secs(
                 self.config.refresh.sensors_secs.max(1) as u64
             ));
+        }
+        if old.weather.location != self.config.weather.location {
+            // Troca de localização (ou limpeza): o clima da localização anterior deixa
+            // de ser exibido na hora; o worker publica Loading/needs-location ou o cache
+            // da nova localização antes de qualquer HTTP.
+            self.weather = if matches!(self.config.weather.location, LocationSetting::Unset) {
+                weather_needs_location()
+            } else {
+                weather_loading()
+            };
         }
         if old.weather.location != self.config.weather.location
             || old.refresh.weather_mins != self.config.refresh.weather_mins
@@ -1100,6 +1155,28 @@ impl Coordinator {
                 self.last_manual_refresh = Some(now);
             }
         }
+    }
+}
+
+/// Diz se uma atualização de clima pertence à localização configurada no momento.
+///
+/// Estados sem lugar (`Loading`, `Localização não definida`, `Sem conexão`) são
+/// sempre aceitos; um clima com lugar só é aceito se casar com a configuração.
+fn weather_matches_location(location: &LocationSetting, view: &WeatherView) -> bool {
+    let Some(place) = &view.place else {
+        return true;
+    };
+    match location {
+        LocationSetting::Unset => false,
+        LocationSetting::Manual { place: wanted } => {
+            place.name == wanted.name
+                && (place.latitude - wanted.latitude).abs() < 1e-6
+                && (place.longitude - wanted.longitude).abs() < 1e-6
+        }
+        LocationSetting::Ip => matches!(
+            place.source,
+            PlaceSource::IpWhoIs | PlaceSource::IpData | PlaceSource::FreeIpApi
+        ),
     }
 }
 
@@ -1403,7 +1480,7 @@ mod tests {
 
     #[test]
     fn connected_panel_receives_welcome_then_snapshots_on_changes() {
-        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
         let rx = connect(&mut coordinator, &mut ports, 1);
         let welcome = recv(&rx);
         let UiServerMessage::Welcome {
@@ -1414,7 +1491,7 @@ mod tests {
             panic!("esperado Welcome, veio {welcome:?}");
         };
         assert_eq!(protocol_version, UI_PROTOCOL_VERSION);
-        assert!(snapshot.first_run);
+        assert!(!snapshot.first_run);
         assert_eq!(snapshot.version, env!("CARGO_PKG_VERSION"));
 
         coordinator.handle_event(BackendEvent::Sensors(sensor_update(45.0, 52.0)), &mut ports);
@@ -1850,6 +1927,56 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_flushes_queued_unsubmitted_saves_in_order_without_duplicates() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx); // Welcome
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            1,
+            UiCommand::SetTheme { theme: Theme::Dark },
+        );
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            2,
+            UiCommand::SetIndicatorVisible {
+                kind: IndicatorKind::Gpu,
+                visible: false,
+            },
+        );
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            3,
+            UiCommand::SetRefresh {
+                kind: RefreshKind::Sensors,
+                value: 2,
+            },
+        );
+        // Só o primeiro candidato foi entregue à persistência até aqui.
+        assert_eq!(ports.saves.len(), 1);
+        assert_eq!(coordinator.pending_saves.len(), 3);
+        coordinator.handle_event(BackendEvent::Shutdown, &mut ports);
+        assert!(coordinator.pending_saves.is_empty());
+        let ids: Vec<u64> = ports.saves.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![1, 2, 3], "cada candidato uma vez, em ordem");
+        // O último candidato enviado já contém todas as mudanças encadeadas.
+        let (_, last) = ports.saves.last().unwrap();
+        assert_eq!(last.theme, Theme::Dark);
+        assert!(!last.indicators.is_visible(IndicatorKind::Gpu));
+        assert_eq!(last.refresh.sensors_secs, 2);
+
+        // Um segundo Shutdown não reenvia nada.
+        coordinator.handle_event(BackendEvent::Shutdown, &mut ports);
+        assert_eq!(ports.saves.len(), 3);
+    }
+
+    #[test]
     fn save_queue_overflow_returns_busy() {
         let (mut coordinator, _clock, mut ports) = setup(Config::default());
         let rx = connect(&mut coordinator, &mut ports, 1);
@@ -1951,6 +2078,194 @@ mod tests {
             &mut ports,
         );
         assert_eq!(ports.tray_only, vec![true]);
+    }
+
+    fn weather_view_for(place: &Place, temp_c: f32) -> WeatherView {
+        weather_ready(
+            Some(place),
+            &monitor_core::weather::WeatherNow {
+                temp_c,
+                code: 0,
+                is_day: true,
+                observed_at_unix: 1000,
+                utc_offset_seconds: -10800,
+                timezone: "America/Sao_Paulo".to_string(),
+                provider: monitor_core::weather::WeatherProviderId::OpenMeteo,
+                attribution: monitor_core::weather::WEATHER_ATTRIBUTION,
+            },
+            1000,
+            monitor_core::weather::Freshness::Fresh,
+        )
+    }
+
+    fn other_place() -> Place {
+        Place {
+            name: "Rio de Janeiro".to_string(),
+            admin1: Some("Rio de Janeiro".to_string()),
+            country_code: Some("BR".to_string()),
+            latitude: -22.91,
+            longitude: -43.17,
+            timezone: Some("America/Sao_Paulo".to_string()),
+            source: PlaceSource::Manual,
+        }
+    }
+
+    #[test]
+    fn explorer_path_strips_verbatim_prefix_for_drive_and_unc_paths() {
+        use std::path::Path;
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(
+                r"\\?\C:\Users\Alvaro\AppData\Local\MonitorDeBarra\logs"
+            ))
+            .to_string_lossy(),
+            r"C:\Users\Alvaro\AppData\Local\MonitorDeBarra\logs"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\servidor\share\logs")).to_string_lossy(),
+            r"\\servidor\share\logs"
+        );
+        // Caminho normal permanece igual.
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\logs")).to_string_lossy(),
+            r"C:\logs"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"logs\sub")).to_string_lossy(),
+            r"logs\sub"
+        );
+        // Caminho de dispositivo sem unidade não é alterado.
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\Volume{1234}\logs")).to_string_lossy(),
+            r"\\?\Volume{1234}\logs"
+        );
+    }
+
+    #[test]
+    fn location_change_clears_previous_weather_before_new_data_arrives() {
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx); // Welcome
+        let weather_a = weather_view_for(&manual_place(), 28.0);
+        coordinator.handle_event(BackendEvent::Weather(weather_a.clone()), &mut ports);
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot do clima de A");
+        };
+        assert_eq!(snapshot.weather, weather_a);
+        let weather_indicator = |snapshot: &AppSnapshot| {
+            snapshot
+                .indicators
+                .iter()
+                .find(|view| view.kind == IndicatorKind::Weather)
+                .cloned()
+                .expect("indicador de clima")
+        };
+        assert_eq!(weather_indicator(&snapshot).text, "28°");
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            1,
+            UiCommand::SetManualLocation {
+                place: other_place(),
+            },
+        );
+        let request_id = ports.saves[0].0;
+        let configured_before = ports.weather_configured.len();
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot após aplicar a nova localização");
+        };
+        assert_eq!(
+            snapshot.config.weather.location,
+            LocationSetting::Manual {
+                place: other_place()
+            }
+        );
+        // O clima antigo (A) some no mesmo snapshot em que a configuração é aplicada.
+        assert_eq!(snapshot.weather.state, IndicatorState::Loading);
+        assert_eq!(snapshot.weather.temp_c, None);
+        assert_eq!(snapshot.weather.place, None);
+        let view = weather_indicator(&snapshot);
+        assert_eq!(view.text, "—");
+        assert_eq!(view.state, IndicatorState::Loading);
+        assert_eq!(ports.weather_configured.len(), configured_before + 1);
+        assert_eq!(
+            ports.weather_configured.last().unwrap().0,
+            LocationSetting::Manual {
+                place: other_place()
+            }
+        );
+        let _ = recv(&rx); // CommandResult
+
+        // Evento atrasado do clima de A que já estava no canal é descartado.
+        coordinator.handle_event(BackendEvent::Weather(weather_a.clone()), &mut ports);
+        assert!(
+            rx.try_recv().is_err(),
+            "clima da localização antiga não pode voltar após a troca"
+        );
+        assert_eq!(
+            coordinator.snapshot().weather.state,
+            IndicatorState::Loading
+        );
+
+        // Quando o worker publica o clima de B, ele passa a valer.
+        let weather_b = weather_view_for(&other_place(), 17.0);
+        coordinator.handle_event(BackendEvent::Weather(weather_b.clone()), &mut ports);
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot do clima de B");
+        };
+        assert_eq!(snapshot.weather, weather_b);
+        assert_eq!(weather_indicator(&snapshot).text, "17°");
+    }
+
+    #[test]
+    fn clear_location_save_resets_weather_to_needs_location_immediately() {
+        let (mut coordinator, _clock, mut ports) = setup(manual_config());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx); // Welcome
+        let weather_a = weather_view_for(&manual_place(), 28.0);
+        coordinator.handle_event(BackendEvent::Weather(weather_a), &mut ports);
+        let _ = recv(&rx); // Snapshot com clima de A
+
+        send_command(&mut coordinator, &mut ports, 1, 1, UiCommand::ClearLocation);
+        let request_id = ports.saves[0].0;
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("Snapshot após limpar localização");
+        };
+        assert_eq!(snapshot.config.weather.location, LocationSetting::Unset);
+        assert_eq!(snapshot.weather.state, IndicatorState::Unavailable);
+        assert_eq!(snapshot.weather.temp_c, None);
+        assert_eq!(snapshot.weather.place, None);
+        assert!(snapshot.weather.label.contains("Localização não definida"));
+        assert_eq!(
+            ports.weather_configured.last().unwrap().0,
+            LocationSetting::Unset
+        );
+        let _ = recv(&rx); // CommandResult
+
+        // Clima atrasado com lugar (de antes de limpar) é ignorado.
+        let stale = weather_view_for(&manual_place(), 28.0);
+        coordinator.handle_event(BackendEvent::Weather(stale), &mut ports);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            coordinator.snapshot().weather.state,
+            IndicatorState::Unavailable
+        );
+        assert_eq!(coordinator.snapshot().weather.temp_c, None);
     }
 
     #[test]

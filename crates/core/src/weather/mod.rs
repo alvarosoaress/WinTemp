@@ -51,6 +51,8 @@ pub const CACHE_TTL_SECS: i64 = 30 * 60;
 pub const STALE_AFTER_SECS: i64 = 2 * 60 * 60;
 /// Acima de 24 h sem atualização o estado vira [`Freshness::VeryOld`].
 pub const VERY_OLD_AFTER_SECS: i64 = 24 * 60 * 60;
+/// Teto de espera aceito de um `Retry-After` (30 min), igual ao teto do backoff.
+pub const MAX_RETRY_AFTER_SECS: i64 = 30 * 60;
 /// Localização por IP é reutilizada por 24 h antes de nova consulta.
 pub const IP_LOCATION_TTL_SECS: i64 = 24 * 60 * 60;
 
@@ -257,6 +259,8 @@ pub fn jitter_factor_now() -> f64 {
 /// Lê `Retry-After` (segundos ou data HTTP) e devolve a espera em segundos.
 ///
 /// Uma data no passado vira `Some(0)`; valor ausente ou inválido vira `None`.
+/// A espera é limitada a [`MAX_RETRY_AFTER_SECS`] (30 min) para que um valor
+/// numérico gigante ou uma data distante não bloqueiem o clima por anos.
 pub fn parse_retry_after(headers: &[(String, String)], now_unix: i64) -> Option<i64> {
     let value = headers
         .iter()
@@ -265,12 +269,13 @@ pub fn parse_retry_after(headers: &[(String, String)], now_unix: i64) -> Option<
     if value.is_empty() {
         return None;
     }
+    let clamp = |seconds: i64| seconds.clamp(0, MAX_RETRY_AFTER_SECS);
     if value.bytes().all(|byte| byte.is_ascii_digit()) {
         let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
-        return Some(seconds.min(i64::MAX as u64) as i64);
+        return Some(clamp(seconds.min(i64::MAX as u64) as i64));
     }
     let date = parse_http_date(value)?;
-    Some(date.saturating_sub(now_unix).max(0))
+    Some(clamp(date.saturating_sub(now_unix).max(0)))
 }
 
 fn parse_http_date(value: &str) -> Option<i64> {
@@ -696,11 +701,38 @@ mod tests {
         assert_eq!(parse_retry_after(&case, 1_000), Some(120));
         let zero = vec![("Retry-After".to_string(), "0".to_string())];
         assert_eq!(parse_retry_after(&zero, 1_000), Some(0));
+        // Valores gigantes (inclusive acima de u64) são limitados ao teto de 30 min.
         let huge = vec![(
             "Retry-After".to_string(),
             "999999999999999999999999".to_string(),
         )];
-        assert_eq!(parse_retry_after(&huge, 0), Some(i64::MAX));
+        assert_eq!(parse_retry_after(&huge, 0), Some(1800));
+        assert_eq!(MAX_RETRY_AFTER_SECS, 1800);
+        let near_max = vec![("Retry-After".to_string(), i64::MAX.to_string())];
+        assert_eq!(parse_retry_after(&near_max, 0), Some(1800));
+        let overflow_u64 = vec![(
+            "Retry-After".to_string(),
+            "18446744073709551616".to_string(),
+        )];
+        assert_eq!(parse_retry_after(&overflow_u64, 0), Some(1800));
+        let exact_cap = vec![("Retry-After".to_string(), "1800".to_string())];
+        assert_eq!(parse_retry_after(&exact_cap, 0), Some(1800));
+        let over_cap = vec![("Retry-After".to_string(), "1801".to_string())];
+        assert_eq!(parse_retry_after(&over_cap, 0), Some(1800));
+        // Data HTTP muito no futuro também é limitada a 1800 s.
+        let far_date = vec![(
+            "Retry-After".to_string(),
+            "Fri, 01 Jan 2100 00:00:00 GMT".to_string(),
+        )];
+        assert_eq!(parse_retry_after(&far_date, 0), Some(1800));
+        let far_date_now = vec![(
+            "Retry-After".to_string(),
+            "Fri, 01 Jan 2100 00:00:00 GMT".to_string(),
+        )];
+        assert_eq!(
+            parse_retry_after(&far_date_now, 4_102_444_800 - 10),
+            Some(10)
+        );
 
         // 784111777 = Sun, 06 Nov 1994 08:49:37 GMT
         let date = vec![(

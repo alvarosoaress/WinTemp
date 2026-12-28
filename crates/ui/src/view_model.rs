@@ -408,6 +408,10 @@ impl ViewModel {
         Some(remaining_ms.div_ceil(1000))
     }
 
+    /// Diz se a tentativa de clima está liberada (fora do descanso de 5 min).
+    ///
+    /// Não é condição para clicar em “Atualizar agora”: o botão só fica desabilitado
+    /// enquanto há um `RefreshNow` pendente, porque os sensores sempre atualizam.
     pub fn refresh_allowed(&self, now_ms: i64) -> bool {
         self.refresh_remaining_secs(now_ms).is_none()
     }
@@ -1119,6 +1123,8 @@ mod tests {
         assert_eq!(vm.refresh_remaining_secs(t), Some(120));
         assert_eq!(vm.refresh_remaining_secs(t + 30_000), Some(90));
         assert!(!vm.refresh_allowed(t));
+        // O descanso é só do clima: não deixa o botão pendente nem bloqueia o clique.
+        assert!(!vm.is_pending(&ControlKey::RefreshNow));
         assert_eq!(
             vm.toast().unwrap().message,
             "Sensores atualizados; clima em descanso"

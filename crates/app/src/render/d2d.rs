@@ -43,8 +43,9 @@ use windows::core::{BOOL, PCWSTR};
 use crate::platform::taskbar::placement::Size;
 use crate::render::icons::{self, IconPrimitive};
 use crate::render::strip_view::{
-    BarTheme, FONT_SIZE_DIP, HOVER_RADIUS_DIP, StripLayout, StripModel, TOOLTIP_FONT_SIZE_DIP,
-    color_f, hover_rgba, layout_with, sanitize_scale, separator_rgba, tooltip_colors,
+    BarTheme, FONT_SIZE_DIP, HOVER_RADIUS_DIP, SegmentLayout, StripLayout, StripModel,
+    TOOLTIP_FONT_SIZE_DIP, color_f, hover_rgba, layout_with, sanitize_scale, separator_rgba,
+    tooltip_colors,
 };
 
 const FONT_PREFERRED: &str = "Segoe UI Variable Text";
@@ -160,6 +161,19 @@ impl DibTarget {
             bits: bits as *mut u8,
             target: Some(target),
         })
+    }
+
+    /// Dá alfa pré-multiplicado 1 aos pixels ainda transparentes dentro dos retângulos
+    /// clicáveis dos segmentos (fora do preenchimento e dos vãos).
+    fn fill_hit_alpha(&self, segments: &[SegmentLayout]) {
+        if self.bits.is_null() || self.width <= 0 || self.height <= 0 {
+            return;
+        }
+        let len = (self.width as usize) * (self.height as usize) * 4;
+        // SAFETY: `bits` aponta para o DIB de `width * height * 4` bytes e o render
+        // target já terminou o desenho (`EndDraw`); nada mais o acessa durante a escrita.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
+        fill_segment_hit_alpha(bytes, self.width, self.height, segments);
     }
 
     fn bind(&self, scale: f32) -> windows::core::Result<()> {
@@ -582,6 +596,11 @@ impl StripRender {
             }
             target.EndDraw(None, None)?;
         }
+        // A janela em camadas (`WS_EX_LAYERED` + `UpdateLayeredWindow`) deixa o mouse
+        // atravessar pixels com alfa 0. O preenchimento mínimo (0,0,0,1) nos retângulos
+        // dos segmentos faz hover e cliques funcionarem também nas áreas vazias; o
+        // padding externo e os vãos continuam transparentes.
+        target_surface.fill_hit_alpha(&layout.segments);
         Ok(())
     }
 
@@ -646,6 +665,30 @@ impl StripRender {
             target.EndDraw(None, None)?;
         }
         Ok(())
+    }
+}
+
+/// Preenche cada retângulo de segmento com alfa pré-multiplicado 1 (`BGRA = 0,0,0,1`).
+///
+/// Só toca pixels ainda com alfa 0; texto, ícones, separadores e a pílula de hover
+/// ficam intactos. O padding externo e os vãos entre segmentos permanecem com alfa 0.
+fn fill_segment_hit_alpha(bytes: &mut [u8], width: i32, height: i32, segments: &[SegmentLayout]) {
+    for segment in segments {
+        let left = segment.rect.0.clamp(0, width);
+        let right = segment.rect.2.clamp(0, width);
+        let top = segment.rect.1.clamp(0, height);
+        let bottom = segment.rect.3.clamp(0, height);
+        for y in top..bottom {
+            for x in left..right {
+                let index = ((y * width + x) * 4) as usize;
+                if bytes[index + 3] == 0 {
+                    bytes[index] = 0;
+                    bytes[index + 1] = 0;
+                    bytes[index + 2] = 0;
+                    bytes[index + 3] = 1;
+                }
+            }
+        }
     }
 }
 
@@ -1037,7 +1080,11 @@ mod tests {
         // Pixel dentro da pílula do segmento 1, antes do ícone (que começa após 6 DIP).
         let pill_x = seg1.rect.0 + 2;
         let y = layout.height / 2;
-        assert_eq!(pixel(&normal, size.width, pill_x, y)[3], 0);
+        assert_eq!(
+            pixel(&normal, size.width, pill_x, y),
+            [0, 0, 0, 1],
+            "sem hover, a área vazia do segmento tem só o alfa mínimo de hit-test"
+        );
 
         let hovered = render
             .render_with_hover(&model(), PlacementMode::Full, BarTheme::Dark, 1.0, Some(1))
@@ -1045,7 +1092,7 @@ mod tests {
         assert_ne!(normal, hovered);
         let pill_pixel = pixel(&hovered, size.width, pill_x, y);
         assert!(
-            pill_pixel[3] > 0,
+            pill_pixel[3] > 1,
             "pílula de hover deveria pintar o segmento: {pill_pixel:?}"
         );
         assert_eq!(
@@ -1058,6 +1105,120 @@ mod tests {
             pixel(&normal, size.width, 2, y),
             pixel(&hovered, size.width, 2, y)
         );
+    }
+
+    #[test]
+    fn segment_hit_alpha_fills_only_interactive_rectangles() {
+        let mut render = renderer();
+        let bytes = render
+            .render(&model(), PlacementMode::Full, BarTheme::Dark, 1.0)
+            .to_vec();
+        let layout = render.layout().expect("layout").clone();
+        let width = layout.width;
+        let height = layout.height;
+        assert_eq!(layout.segments.len(), 3);
+        for segment in &layout.segments {
+            // Canto inferior esquerdo do retângulo: fora do ícone, do texto e da pílula.
+            let (x, y) = (segment.rect.0, height - 1);
+            assert_eq!(
+                pixel(&bytes, width, x, y),
+                [0, 0, 0, 1],
+                "segmento {} deveria ter alfa 1 em ({x},{y})",
+                segment.index
+            );
+            let (x, y) = (segment.rect.2 - 1, 0);
+            assert_eq!(
+                pixel(&bytes, width, x, y),
+                [0, 0, 0, 1],
+                "segmento {} deveria ter alfa 1 em ({x},{y})",
+                segment.index
+            );
+        }
+        // Padding externo esquerdo/direito continua totalmente transparente.
+        let first_left = layout.segments[0].rect.0;
+        let last_right = layout.segments[layout.segments.len() - 1].rect.2;
+        for x in 0..first_left {
+            for y in [0, height / 2, height - 1] {
+                assert_eq!(
+                    pixel(&bytes, width, x, y),
+                    [0, 0, 0, 0],
+                    "padding externo esquerdo ({x},{y})"
+                );
+            }
+        }
+        for x in last_right..width {
+            for y in [0, height / 2, height - 1] {
+                assert_eq!(
+                    pixel(&bytes, width, x, y),
+                    [0, 0, 0, 0],
+                    "padding externo direito ({x},{y})"
+                );
+            }
+        }
+        // Vão entre segmentos: só a linha do separador pode ter alfa; o resto é 0.
+        let gap_start = layout.segments[0].rect.2;
+        let gap_end = layout.segments[1].rect.0;
+        assert!(gap_end > gap_start, "deveria haver vão entre segmentos");
+        let separators = layout.separators.clone();
+        for x in gap_start..gap_end {
+            if separators.contains(&x) {
+                continue;
+            }
+            for y in [0, height / 2, height - 1] {
+                assert_eq!(
+                    pixel(&bytes, width, x, y),
+                    [0, 0, 0, 0],
+                    "vão entre segmentos ({x},{y})"
+                );
+            }
+        }
+        // A borda superior/inferior do retângulo também é preenchida na largura inteira.
+        let seg = &layout.segments[1];
+        for x in [seg.rect.0, seg.rect.0 + 1, seg.rect.2 - 2, seg.rect.2 - 1] {
+            assert!(
+                pixel(&bytes, width, x, height / 2)[3] >= 1,
+                "interior do segmento ({x},{})",
+                height / 2
+            );
+        }
+    }
+
+    #[test]
+    fn fill_segment_hit_alpha_preserves_existing_content_and_bounds() {
+        let mut bytes = vec![0u8; 8 * 4 * 4];
+        // Conteúdo pré-existente no pixel (1,1) e fora do retângulo em (0,0).
+        let pixel_1_1 = 9 * 4;
+        bytes[pixel_1_1..pixel_1_1 + 4].copy_from_slice(&[10, 20, 30, 200]);
+        bytes[3] = 7;
+        let segments = vec![SegmentLayout {
+            index: 0,
+            kind: monitor_core::domain::IndicatorKind::Gpu,
+            icon_kind: IconKind::Gpu,
+            rect: (1, 1, 4, 3),
+            icon: (0, 0, 0, 0),
+            text_x: 0,
+            pill: (0, 0, 0, 0),
+            text: String::new(),
+            state: IndicatorState::Ok,
+            opacity: 1.0,
+            heat: monitor_core::domain::HeatLevel::Normal,
+            rgba: [255, 255, 255, 255],
+        }];
+        fill_segment_hit_alpha(&mut bytes, 8, 4, &segments);
+        let at = |x: usize, y: usize| {
+            let index = (y * 8 + x) * 4;
+            [
+                bytes[index],
+                bytes[index + 1],
+                bytes[index + 2],
+                bytes[index + 3],
+            ]
+        };
+        assert_eq!(at(0, 0), [0, 0, 0, 7], "fora do retângulo não muda");
+        assert_eq!(at(1, 1), [10, 20, 30, 200], "conteúdo existente não muda");
+        assert_eq!(at(2, 1), [0, 0, 0, 1]);
+        assert_eq!(at(3, 2), [0, 0, 0, 1]);
+        assert_eq!(at(4, 2), [0, 0, 0, 0], "fora da borda direita");
     }
 
     #[test]

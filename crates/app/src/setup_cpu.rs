@@ -1038,20 +1038,24 @@ fn remove_service() -> Result<(), String> {
     }
 }
 
-/// Para e remove o serviço `MonitorDeBarraCpu` e apaga a pasta do auxiliar (se
-/// contiver arquivos nossos). Nunca remove o PawnIO. Código 10/11 na CLI.
-pub fn remove(progress: &dyn Fn(SetupStage)) -> Result<(), SetupError> {
-    progress(SetupStage::Checking);
-    if !is_admin() {
-        return Err(SetupError::NotAdmin);
-    }
+/// Aplica o resultado da remoção do serviço e só então decide sobre a pasta.
+///
+/// Se o serviço não pôde ser removido, a pasta do auxiliar é preservada (nada de
+/// apagar arquivos de um serviço que pode continuar instalado); o erro vira
+/// `PartialRemoval` com o motivo do serviço.
+fn remove_service_and_helper_dir(
+    service_result: Result<(), String>,
+    helper_dir: &Path,
+) -> Result<(), SetupError> {
     let mut problems = Vec::new();
-    if let Err(problem) = remove_service() {
-        problems.push(format!("serviço: {problem}"));
-    }
-    let program_files = program_files_dir();
-    let helper_dir = helper_dir(&program_files);
-    if let Err(error) = remove_helper_dir_if_ours(&helper_dir) {
+    let service_removed = match service_result {
+        Ok(()) => true,
+        Err(problem) => {
+            problems.push(format!("serviço: {problem}"));
+            false
+        }
+    };
+    if service_removed && let Err(error) = remove_helper_dir_if_ours(helper_dir) {
         problems.push(format!("pasta do auxiliar: {error}"));
     }
     if problems.is_empty() {
@@ -1059,6 +1063,18 @@ pub fn remove(progress: &dyn Fn(SetupStage)) -> Result<(), SetupError> {
     } else {
         Err(SetupError::PartialRemoval(problems.join("; ")))
     }
+}
+
+/// Para e remove o serviço `MonitorDeBarraCpu` e apaga a pasta do auxiliar (se
+/// contiver arquivos nossos). Nunca remove o PawnIO. Código 10/11 na CLI.
+pub fn remove(progress: &dyn Fn(SetupStage)) -> Result<(), SetupError> {
+    progress(SetupStage::Checking);
+    if !is_admin() {
+        return Err(SetupError::NotAdmin);
+    }
+    let program_files = program_files_dir();
+    let helper_dir = helper_dir(&program_files);
+    remove_service_and_helper_dir(remove_service(), &helper_dir)
 }
 
 /// Relança o app com `runas` e espera o processo elevado (240 s).
@@ -1300,6 +1316,41 @@ mod tests {
         assert!(foreign.join("notes.txt").is_file());
 
         assert!(!remove_helper_dir_if_ours(&root.join("missing")).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_service_removal_preserves_helper_folder_and_reports_partial_removal() {
+        let root = temp_dir("remove-service-fail");
+        let helper = root
+            .join("Program Files")
+            .join("Monitor de Barra")
+            .join("cpu-helper");
+        create_layout(&helper);
+
+        let error = remove_service_and_helper_dir(
+            Err("DeleteService falhou (código 5)".to_string()),
+            &helper,
+        )
+        .expect_err("falha do serviço vira PartialRemoval");
+        match error {
+            SetupError::PartialRemoval(message) => {
+                assert!(message.contains("serviço"), "{message}");
+                assert!(message.contains("DeleteService"), "{message}");
+                assert!(!message.contains("pasta"), "{message}");
+            }
+            other => panic!("esperado PartialRemoval, veio {other:?}"),
+        }
+        assert!(
+            helper.exists(),
+            "pasta não pode ser apagada se o serviço falhou"
+        );
+        assert!(helper.join("monitor-cputemp.exe").is_file());
+        assert!(helper.join("pawnio").join("COPYING").is_file());
+
+        // Com o serviço removido (ou já ausente), a pasta some.
+        remove_service_and_helper_dir(Ok(()), &helper).expect("remoção completa");
+        assert!(!helper.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

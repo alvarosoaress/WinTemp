@@ -348,6 +348,45 @@ impl PlacementGate {
     }
 }
 
+/// Ação da máquina de energia para um `WM_POWERBROADCAST`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerAction {
+    /// Evento não tratado (ou retomada repetida do mesmo ciclo).
+    Ignore,
+    /// Suspensão: guarda o estado e limpa hover/dica.
+    Suspend,
+    /// Primeira retomada do ciclo: emite `Resumed` e arma o timer.
+    Resume,
+}
+
+/// Ciclo de suspensão/retomada: o Windows manda `PBT_APMRESUMEAUTOMATIC` e
+/// `PBT_APMRESUMESUSPEND` em sequência na mesma retomada. Só a primeira retomada
+/// depois de cada suspensão vale; se apenas um dos eventos chegar, ele ainda vale.
+#[derive(Debug, Default)]
+struct PowerCycle {
+    suspended: bool,
+    resume_emitted: bool,
+}
+
+impl PowerCycle {
+    fn on_event(&mut self, event: u32) -> PowerAction {
+        if event == PBT_APMSUSPEND {
+            self.suspended = true;
+            self.resume_emitted = false;
+            return PowerAction::Suspend;
+        }
+        if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+            self.suspended = false;
+            if self.resume_emitted {
+                return PowerAction::Ignore;
+            }
+            self.resume_emitted = true;
+            return PowerAction::Resume;
+        }
+        PowerAction::Ignore
+    }
+}
+
 /// Decisão sobre um pedido de encerramento da janela oculta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownDecision {
@@ -429,7 +468,7 @@ pub(crate) struct HostState {
     hovered: Option<usize>,
     hovered_kind: Option<IndicatorKind>,
     tracking_mouse: bool,
-    suspended: bool,
+    power: PowerCycle,
     dirty: bool,
     window_rect: Option<(i32, i32, i32, i32)>,
     painted_size: Option<(i32, i32)>,
@@ -573,7 +612,7 @@ fn host_thread(
         hovered: None,
         hovered_kind: None,
         tracking_mouse: false,
-        suspended: false,
+        power: PowerCycle::default(),
         dirty: true,
         window_rect: None,
         painted_size: None,
@@ -1109,7 +1148,7 @@ impl HostState {
     }
 
     fn apply_visible(&mut self) {
-        if self.suspended {
+        if self.power.suspended {
             return;
         }
         let placement = self.placement;
@@ -1200,7 +1239,7 @@ impl HostState {
     }
 
     fn on_snapshot_available(&mut self) {
-        if self.suspended {
+        if self.power.suspended {
             return;
         }
         let now = self.now_ms();
@@ -1208,7 +1247,7 @@ impl HostState {
     }
 
     fn on_tick(&mut self) {
-        if self.suspended {
+        if self.power.suspended {
             return;
         }
         self.validate_taskbar_and_strip();
@@ -1224,36 +1263,41 @@ impl HostState {
             probe.wake();
         }
         self.dirty = true;
-        if !self.suspended {
+        if !self.power.suspended {
             let now = self.now_ms();
             self.evaluate(now);
         }
     }
 
     fn on_power(&mut self, event: u32) -> bool {
-        if event == PBT_APMSUSPEND {
-            self.suspended = true;
-            self.hide_tip();
-            self.clear_hover();
-            return true;
-        }
-        if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
-            self.suspended = false;
-            self.dirty = true;
-            // Fluxo de retomada: a barra avisa o coordenador uma vez (`Resumed`); ele
-            // espera 2 s e publica um único `RefreshRequested`, que atualiza sensores e
-            // clima (respeitando o descanso de 5 min do clima). A barra acorda o probe
-            // agora e de novo no timer de 2 s para forçar um snapshot novo.
-            self.send_event(TaskbarEvent::Resumed);
-            if let Some(probe) = &self.probe {
-                probe.wake();
+        match self.power.on_event(event) {
+            PowerAction::Suspend => {
+                self.hide_tip();
+                self.clear_hover();
+                true
             }
-            unsafe {
-                SetTimer(Some(self.host), TIMER_RESUME, RESUME_DELAY_MS, None);
+            PowerAction::Resume => {
+                self.dirty = true;
+                // Fluxo de retomada: a barra avisa o coordenador uma vez (`Resumed`) por
+                // ciclo; ele espera 2 s e publica um único `RefreshRequested`, que atualiza
+                // sensores e clima (respeitando o descanso de 5 min do clima). A barra
+                // acorda o probe agora e de novo no timer de 2 s para forçar um snapshot
+                // novo. `PBT_APMRESUMEAUTOMATIC` + `PBT_APMRESUMESUSPEND` são o mesmo
+                // ciclo: o segundo evento não reemite nem rearma o timer.
+                self.send_event(TaskbarEvent::Resumed);
+                if let Some(probe) = &self.probe {
+                    probe.wake();
+                }
+                unsafe {
+                    SetTimer(Some(self.host), TIMER_RESUME, RESUME_DELAY_MS, None);
+                }
+                true
             }
-            return true;
+            PowerAction::Ignore => matches!(
+                event,
+                PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+            ),
         }
-        false
     }
 
     fn on_system_theme_message(&mut self) {
@@ -1264,7 +1308,7 @@ impl HostState {
         self.theme = theme;
         self.dirty = true;
         self.hide_tip();
-        if self.mode != PlacementMode::Hidden && self.has_placement && !self.suspended {
+        if self.mode != PlacementMode::Hidden && self.has_placement && !self.power.suspended {
             self.apply_visible();
         }
     }
@@ -1333,7 +1377,8 @@ impl HostState {
                 self.dirty = true;
                 self.clear_hover();
                 let _ = self.ensure_strip();
-                if self.mode != PlacementMode::Hidden && self.has_placement && !self.suspended {
+                if self.mode != PlacementMode::Hidden && self.has_placement && !self.power.suspended
+                {
                     self.apply_visible();
                 }
             }
@@ -1343,7 +1388,7 @@ impl HostState {
     }
 
     fn on_mouse_move(&mut self, hwnd: HWND, lparam: LPARAM) {
-        if self.suspended || self.mode == PlacementMode::Hidden {
+        if self.power.suspended || self.mode == PlacementMode::Hidden {
             return;
         }
         if !self.tracking_mouse {
@@ -1368,7 +1413,7 @@ impl HostState {
     fn on_mouse_leave(&mut self) {
         self.tracking_mouse = false;
         self.clear_hover();
-        if self.mode != PlacementMode::Hidden && self.has_placement && !self.suspended {
+        if self.mode != PlacementMode::Hidden && self.has_placement && !self.power.suspended {
             self.apply_visible();
         }
     }
@@ -1384,7 +1429,7 @@ impl HostState {
         if kind != previous {
             self.send_event(TaskbarEvent::HoverChanged(kind));
         }
-        if self.mode != PlacementMode::Hidden && self.has_placement && !self.suspended {
+        if self.mode != PlacementMode::Hidden && self.has_placement && !self.power.suspended {
             self.dirty = true;
             self.apply_visible();
         }
@@ -1408,7 +1453,7 @@ impl HostState {
     }
 
     fn update_tooltip(&mut self) {
-        if self.suspended || self.mode == PlacementMode::Hidden {
+        if self.power.suspended || self.mode == PlacementMode::Hidden {
             self.hide_tip();
             return;
         }
@@ -1766,6 +1811,46 @@ mod tests {
         assert_eq!(out.mode, PlacementMode::Compact);
         assert!(out.changed);
         assert_eq!(out.placement, Some(compact()));
+    }
+
+    #[test]
+    fn power_resume_emits_once_for_automatic_followed_by_suspend_event() {
+        let mut cycle = PowerCycle::default();
+        assert_eq!(cycle.on_event(PBT_APMRESUMEAUTOMATIC), PowerAction::Resume);
+        // O mesmo ciclo de retomada continua com PBT_APMRESUMESUSPEND: não reemite.
+        assert_eq!(cycle.on_event(PBT_APMRESUMESUSPEND), PowerAction::Ignore);
+        assert!(!cycle.suspended);
+
+        // Nova suspensão reabre o ciclo; a retomada seguinte volta a valer uma vez.
+        assert_eq!(cycle.on_event(PBT_APMSUSPEND), PowerAction::Suspend);
+        assert!(cycle.suspended);
+        assert_eq!(cycle.on_event(PBT_APMRESUMEAUTOMATIC), PowerAction::Resume);
+        assert_eq!(cycle.on_event(PBT_APMRESUMESUSPEND), PowerAction::Ignore);
+        assert_eq!(cycle.on_event(PBT_APMRESUMESUSPEND), PowerAction::Ignore);
+        assert!(!cycle.suspended);
+    }
+
+    #[test]
+    fn power_resume_works_with_a_lone_suspend_event_and_lone_automatic() {
+        // Sistema que só manda PBT_APMRESUMESUSPEND: ainda emite uma vez por ciclo.
+        let mut cycle = PowerCycle::default();
+        assert_eq!(cycle.on_event(PBT_APMSUSPEND), PowerAction::Suspend);
+        assert_eq!(cycle.on_event(PBT_APMRESUMESUSPEND), PowerAction::Resume);
+        assert_eq!(cycle.on_event(PBT_APMRESUMESUSPEND), PowerAction::Ignore);
+
+        // Sistema que só manda PBT_APMRESUMEAUTOMATIC depois de suspender.
+        assert_eq!(cycle.on_event(PBT_APMSUSPEND), PowerAction::Suspend);
+        assert_eq!(cycle.on_event(PBT_APMRESUMEAUTOMATIC), PowerAction::Resume);
+        assert_eq!(cycle.on_event(PBT_APMRESUMEAUTOMATIC), PowerAction::Ignore);
+
+        // Retomada sem suspensão observada (ex.: evento perdido) ainda vale uma vez.
+        let mut lone = PowerCycle::default();
+        assert_eq!(lone.on_event(PBT_APMRESUMESUSPEND), PowerAction::Resume);
+        assert_eq!(lone.on_event(PBT_APMRESUMESUSPEND), PowerAction::Ignore);
+        assert_eq!(lone.on_event(0x9999), PowerAction::Ignore);
+        // Suspender depois de uma retomada solta continua funcionando.
+        assert_eq!(lone.on_event(PBT_APMSUSPEND), PowerAction::Suspend);
+        assert_eq!(lone.on_event(PBT_APMRESUMEAUTOMATIC), PowerAction::Resume);
     }
 
     #[test]

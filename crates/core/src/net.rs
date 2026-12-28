@@ -1,6 +1,8 @@
 //! Cliente HTTP síncrono sobre WinHTTP.
 //!
-//! - Só `http://` e `https://`; redirecionamento HTTPS -> HTTP é proibido.
+//! - Só `http://` e `https://`; redirecionamentos são desabilitados
+//!   (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`), então uma resposta 3xx é devolvida
+//!   como está e nunca reenvia a URL (com coordenadas) a outro host.
 //! - Corpo limitado a 512 KiB ([`MAX_BODY_BYTES`]); acima disso a leitura para
 //!   com [`HttpError::TooLarge`].
 //! - Nenhuma URL (que pode conter coordenadas), cabeçalho ou corpo é logado.
@@ -84,7 +86,7 @@ mod winhttp {
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
         WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
         WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
-        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
         WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
         WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
@@ -504,7 +506,10 @@ mod winhttp {
         };
         let request = OwnedHandle::new(request).ok_or_else(|| last_error("requisição"))?;
 
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
+        // NUNCA seguir redirecionamento: a URL do clima contém coordenadas e não pode
+        // ser reenviada nem para outro host HTTPS fora da allowlist. Os endpoints usados
+        // (Open-Meteo, ipwho.is, ipdata.free, freeipapi.com) respondem 200 direto.
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         unsafe {
             WinHttpSetOption(
                 Some(request.0 as *const c_void),

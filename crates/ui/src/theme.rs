@@ -102,11 +102,14 @@ impl Palette {
             ColorScheme::Light => {
                 let black = rgb(0x000000);
                 let background = rgb(LIGHT_BACKGROUND);
-                let focus = ensure_contrast(accent, background, black);
+                let surface = rgb(LIGHT_SURFACE);
+                // O foco também é usado como texto/borda de botão primário focado sobre
+                // `surface`; precisa de 4,5:1 contra o fundo e contra a superfície.
+                let focus = ensure_contrast_on(accent, background, surface, black);
                 Self {
                     scheme,
                     background,
-                    surface: rgb(LIGHT_SURFACE),
+                    surface,
                     surface_secondary: rgb(LIGHT_SURFACE_SECONDARY),
                     border: rgb(LIGHT_BORDER),
                     text: rgb(LIGHT_TEXT),
@@ -125,11 +128,14 @@ impl Palette {
             ColorScheme::Dark => {
                 let white = rgb(0xFFFFFF);
                 let background = rgb(DARK_BACKGROUND);
-                let focus = ensure_contrast(accent, background, white);
+                let surface = rgb(DARK_SURFACE);
+                // `surface` (#2B2B2B) é mais clara que `background` (#202020) e é o caso
+                // mais exigente no tema escuro (ex.: azul padrão do Windows #0078D4).
+                let focus = ensure_contrast_on(accent, background, surface, white);
                 Self {
                     scheme,
                     background,
-                    surface: rgb(DARK_SURFACE),
+                    surface,
                     surface_secondary: rgb(DARK_SURFACE_SECONDARY),
                     border: rgb(DARK_BORDER),
                     text: rgb(DARK_TEXT),
@@ -236,21 +242,30 @@ pub fn accent_for_theme(system_argb: u32, scheme: ColorScheme) -> Rgba {
 
 /// Mistura `color` em direção a `anchor` até atingir contraste ≥ 4,5:1 com `against`.
 fn ensure_contrast(color: Rgba, against: Rgba, anchor: Rgba) -> Rgba {
-    if contrast_ratio(color, against) >= 4.5 {
+    ensure_contrast_on(color, against, against, anchor)
+}
+
+/// Mistura `color` em direção a `anchor` até atingir contraste ≥ 4,5:1 contra
+/// `against_a` e `against_b` ao mesmo tempo.
+fn ensure_contrast_on(color: Rgba, against_a: Rgba, against_b: Rgba, anchor: Rgba) -> Rgba {
+    let passes = |candidate: Rgba| {
+        contrast_ratio(candidate, against_a) >= 4.5 && contrast_ratio(candidate, against_b) >= 4.5
+    };
+    if passes(color) {
         return color;
     }
     let mut low = 0.0f32;
     let mut high = 1.0f32;
     for _ in 0..24 {
         let mid = (low + high) / 2.0;
-        if contrast_ratio(mix(color, anchor, mid), against) >= 4.5 {
+        if passes(mix(color, anchor, mid)) {
             high = mid;
         } else {
             low = mid;
         }
     }
     let adjusted = mix(color, anchor, high);
-    if contrast_ratio(adjusted, against) >= 4.5 {
+    if passes(adjusted) {
         adjusted
     } else {
         mix(color, anchor, (high + 0.01).min(1.0))
@@ -420,8 +435,49 @@ mod tests {
                     focus_ratio >= 4.5,
                     "argb {argb:#010x} {scheme:?}: foco sobre fundo {focus_ratio:.2} < 4,5"
                 );
+                let surface_ratio = contrast_ratio(palette.focus, palette.surface);
+                assert!(
+                    surface_ratio >= 4.5,
+                    "argb {argb:#010x} {scheme:?}: foco sobre superfície {surface_ratio:.2} < 4,5"
+                );
             }
         }
+    }
+
+    #[test]
+    fn focus_contrast_holds_on_background_and_surface_for_windows_and_common_accents() {
+        // Azul padrão do Windows e acentos representativos (roxo, verde, vermelho).
+        for argb in [
+            0x0000_78D4,
+            0xFF00_78D4,
+            0x008B_5CF6,
+            0x0022_C55E,
+            0x00DC_2626,
+            0x00F3_8BA8,
+            0x0016_A34A,
+            0x001E_88E5,
+        ] {
+            for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+                let palette = Palette::for_scheme(scheme, argb);
+                let on_background = contrast_ratio(palette.focus, palette.background);
+                let on_surface = contrast_ratio(palette.focus, palette.surface);
+                assert!(
+                    on_background >= 4.5 && on_surface >= 4.5,
+                    "argb {argb:#010x} {scheme:?}: foco/fundo {on_background:.2}, foco/superfície {on_surface:.2}"
+                );
+                // O caso exato do botão primário focado (texto e borda sobre `surface`).
+                let primary_label = contrast_ratio(palette.focus, palette.surface);
+                assert!(
+                    primary_label >= 4.5,
+                    "argb {argb:#010x} {scheme:?}: rótulo primário focado {primary_label:.2}"
+                );
+            }
+        }
+        // O azul padrão do Windows no tema escuro precisa ser clareado para passar
+        // sobre #2B2B2B (antes dava ~3,91:1).
+        let dark = Palette::for_scheme(ColorScheme::Dark, 0x0000_78D4);
+        assert!(contrast_ratio(dark.focus, dark.surface) >= 4.5);
+        assert_eq!(hex(dark.accent), 0x0078D4);
     }
 
     #[test]

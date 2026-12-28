@@ -202,17 +202,33 @@ pub fn numeric_tooltip(view: &IndicatorView) -> String {
 }
 
 /// Dica do ícone único: `GPU 45° · CPU 52° · Clima 28°`.
+///
+/// Indicadores fora de `Ok` mantêm o estado/motivo (ex.: `CPU — · Auxiliar não
+/// instalado`, clima `Desatualizado`/`Muito desatualizado`) em vez de mostrar só o
+/// número como se fosse leitura atual.
 pub fn summary_tooltip(views: &[&IndicatorView]) -> String {
     let parts: Vec<String> = views
         .iter()
         .map(|view| {
+            let label = label_for(view.kind);
             let text = view.text.trim();
-            let text = if text.is_empty() {
+            let value = if text.is_empty() {
                 UNAVAILABLE_TEXT
             } else {
                 text
             };
-            format!("{} {text}", label_for(view.kind))
+            let detail = view.detail.trim();
+            if view.state == IndicatorState::Ok || detail.is_empty() {
+                return format!("{label} {value}");
+            }
+            if view.kind == IndicatorKind::Weather && detail.contains("°C") {
+                // A descrição do clima já traz condição, temperatura e frescor.
+                format!("{label}: {detail}")
+            } else if detail.starts_with(label) {
+                detail.to_string()
+            } else {
+                format!("{label} {value} · {detail}")
+            }
         })
         .collect();
     truncate_tooltip(&parts.join(" · "))
@@ -440,6 +456,13 @@ struct TrayIcon {
     installed: bool,
 }
 
+/// Ordem de tentativa de `Shell_NotifyIconW` ao (re)instalar um ícone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotifyOrder {
+    ModifyThenAdd,
+    AddThenModify,
+}
+
 /// Estado nativo da bandeja na thread de controle.
 pub struct Tray {
     hwnd: HWND,
@@ -523,6 +546,30 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
     }
 
+    /// Ordem de tentativa para instalar/atualizar um ícone na bandeja.
+    ///
+    /// - Novo ou não instalado (`!existed || !installed`): tenta `NIM_ADD` primeiro e
+    ///   cai para `NIM_MODIFY` se o shell ainda tiver o ícone (mesma ordem de `re_add_all`).
+    /// - Existente e instalado: tenta `NIM_MODIFY` primeiro e cai para `NIM_ADD`.
+    fn notify_order(existed: bool, installed: bool) -> NotifyOrder {
+        if existed && installed {
+            NotifyOrder::ModifyThenAdd
+        } else {
+            NotifyOrder::AddThenModify
+        }
+    }
+
+    fn notify_with_order(hwnd: HWND, uid: u32, icon: &TrayIcon, order: NotifyOrder) -> bool {
+        match order {
+            NotifyOrder::ModifyThenAdd => {
+                Self::modify_icon(hwnd, uid, icon) || Self::add_icon(hwnd, uid, icon)
+            }
+            NotifyOrder::AddThenModify => {
+                Self::add_icon(hwnd, uid, icon) || Self::modify_icon(hwnd, uid, icon)
+            }
+        }
+    }
+
     /// Aplica o plano do snapshot: remove primeiro os IDs que saíram do plano e
     /// depois adiciona/modifica os atuais. Ícones inalterados não são recriados.
     pub fn apply(&mut self, snapshot: &AppSnapshot) {
@@ -568,14 +615,12 @@ impl Tray {
                 if tooltip_changed {
                     icon.tooltip = spec.tooltip;
                 }
-                if icon.installed {
-                    if tooltip_changed && !Self::modify_icon(hwnd, uid, icon) {
-                        let added = Self::add_icon(hwnd, uid, icon);
-                        icon.installed = added;
-                    }
-                } else {
-                    let added = Self::add_icon(hwnd, uid, icon);
-                    icon.installed = added;
+                // Se a última tentativa falhou (`installed == false`), tenta de novo
+                // com ADD primeiro; o shell pode ter mantido o ícone (MODIFY falhou) e
+                // recusado ADD, então o fallback para MODIFY também é necessário.
+                if tooltip_changed || !icon.installed {
+                    let order = Self::notify_order(true, icon.installed);
+                    icon.installed = Self::notify_with_order(hwnd, uid, icon, order);
                 }
                 continue;
             }
@@ -589,22 +634,10 @@ impl Tray {
                 source,
                 installed: false,
             };
-            // Em um ícone existente, tenta primeiro NIM_MODIFY; em um novo, NIM_ADD.
-            // Se o shell perdeu o ícone (TaskbarCreated), o caminho alternativo cobre.
             let existed = self.icons.contains_key(&uid);
-            let mut installed = if existed {
-                Self::modify_icon(hwnd, uid, &icon)
-            } else {
-                Self::add_icon(hwnd, uid, &icon)
-            };
-            if !installed {
-                installed = if existed {
-                    Self::add_icon(hwnd, uid, &icon)
-                } else {
-                    Self::modify_icon(hwnd, uid, &icon)
-                };
-            }
-            icon.installed = installed;
+            let was_installed = existed && self.icons.get(&uid).is_some_and(|old| old.installed);
+            let order = Self::notify_order(existed, was_installed);
+            icon.installed = Self::notify_with_order(hwnd, uid, &icon, order);
             let old = self.icons.insert(uid, icon);
             drop(old);
         }
@@ -615,15 +648,11 @@ impl Tray {
         let hwnd = self.hwnd;
         let uids: Vec<u32> = self.icons.keys().copied().collect();
         for uid in uids {
-            let data = match self.icons.get(&uid) {
-                Some(icon) => Self::notify_data(hwnd, uid, icon),
-                None => continue,
+            let Some(icon) = self.icons.get(&uid) else {
+                continue;
             };
-            let mut installed = unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool();
-            if !installed {
-                // Se o shell ainda tinha o ícone (broadcast repetido), atualiza.
-                installed = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool();
-            }
+            // Se o shell ainda tinha o ícone (broadcast repetido), MODIFY cobre.
+            let installed = Self::notify_with_order(hwnd, uid, icon, NotifyOrder::AddThenModify);
             if let Some(icon) = self.icons.get_mut(&uid) {
                 icon.installed = installed;
             }
@@ -930,6 +959,98 @@ mod tests {
                 spec.tooltip
             );
         }
+    }
+
+    #[test]
+    fn notify_order_retries_add_first_after_a_failed_install() {
+        // Ícone novo: ADD e, se o shell já o tinha, MODIFY.
+        assert_eq!(Tray::notify_order(false, false), NotifyOrder::AddThenModify);
+        // Ícone existente e instalado: MODIFY e, se o shell o perdeu, ADD.
+        assert_eq!(Tray::notify_order(true, true), NotifyOrder::ModifyThenAdd);
+        // Ícone existente cuja última atualização falhou (installed=false): volta a
+        // tentar ADD primeiro e cai para MODIFY, em vez de repetir só ADD para sempre.
+        assert_eq!(Tray::notify_order(true, false), NotifyOrder::AddThenModify);
+        // `existed` é sempre true no caminho de mesmo bitmap; garante que o par
+        // (false, true) não ocorre, mas cai no caminho seguro.
+        assert_eq!(Tray::notify_order(false, true), NotifyOrder::AddThenModify);
+    }
+
+    #[test]
+    fn stale_and_very_old_weather_tooltips_do_not_look_current() {
+        use crate::state::{weather_indicator, weather_ready};
+        use monitor_core::weather::{
+            Freshness, WEATHER_ATTRIBUTION, WeatherNow, WeatherProviderId,
+        };
+
+        let place = monitor_core::config::Place {
+            name: "São Paulo".to_string(),
+            admin1: Some("São Paulo".to_string()),
+            country_code: Some("BR".to_string()),
+            latitude: -23.55,
+            longitude: -46.63,
+            timezone: Some("America/Sao_Paulo".to_string()),
+            source: monitor_core::config::PlaceSource::Manual,
+        };
+        let weather = WeatherNow {
+            temp_c: 28.0,
+            code: 0,
+            is_day: true,
+            observed_at_unix: 1_700_000_000,
+            utc_offset_seconds: -3 * 3600,
+            timezone: "America/Sao_Paulo".to_string(),
+            provider: WeatherProviderId::OpenMeteo,
+            attribution: WEATHER_ATTRIBUTION,
+        };
+        let stale_view = weather_indicator(&weather_ready(
+            Some(&place),
+            &weather,
+            1_700_000_000,
+            Freshness::Stale,
+        ));
+        let stale_tip = numeric_tooltip(&stale_view);
+        assert!(stale_tip.starts_with("Clima:"), "{stale_tip}");
+        assert!(stale_tip.contains("Desatualizado"), "{stale_tip}");
+        assert!(!stale_tip.contains("Muito desatualizado"), "{stale_tip}");
+        assert!(stale_tip.contains("Atualizado às 19:13"), "{stale_tip}");
+        assert!(stale_tip.chars().count() <= TOOLTIP_MAX_CHARS);
+
+        let very_old_view = weather_indicator(&weather_ready(
+            Some(&place),
+            &weather,
+            1_700_000_000,
+            Freshness::VeryOld,
+        ));
+        let very_old_tip = numeric_tooltip(&very_old_view);
+        assert!(
+            very_old_tip.contains("Muito desatualizado"),
+            "{very_old_tip}"
+        );
+        assert!(
+            very_old_tip.contains("Atualizado às 19:13"),
+            "{very_old_tip}"
+        );
+
+        // Resumo do ícone único: clima velho e CPU indisponível mantêm estado/detalhe.
+        let mut cpu = view(IndicatorKind::Cpu);
+        cpu.text = "—".to_string();
+        cpu.detail = "Auxiliar não instalado".to_string();
+        cpu.state = IndicatorState::Unavailable;
+        let summary = summary_tooltip(&[&stale_view, &cpu]);
+        assert!(summary.contains("Clima:"), "{summary}");
+        assert!(summary.contains("Desatualizado"), "{summary}");
+        assert!(
+            summary.contains("CPU — · Auxiliar não instalado"),
+            "{summary}"
+        );
+        assert!(summary.chars().count() <= TOOLTIP_MAX_CHARS);
+
+        let summary_old = summary_tooltip(&[&very_old_view, &cpu]);
+        assert!(summary_old.contains("Muito desatualizado"), "{summary_old}");
+
+        // Todos OK continuam no formato compacto documentado.
+        let ok = all_views();
+        let refs: Vec<&IndicatorView> = ok.iter().collect();
+        assert_eq!(summary_tooltip(&refs), "GPU 45° · CPU 52° · Clima 28°");
     }
 
     #[test]
