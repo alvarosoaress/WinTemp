@@ -1,15 +1,22 @@
-# Mede o spike do painel GPUI e o consumo do processo principal em release.
-# Devolve um único objeto JSON no stdout. Requer build release em target\release e
-# nenhuma instância anterior do Monitor de Barra em execução.
+# Mede o consumo do processo principal e do painel GPUI em release.
+# Devolve um unico objeto JSON no stdout. Requer build release em target\release e
+# nenhuma instancia anterior do Monitor de Barra em execucao.
 #
-# Uso: powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 [-Seconds 20] [-OpenAttempts 5]
+# Uso: powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 [-Seconds 20] [-OpenAttempts 5] [-Fake] [-ConfigDir <pasta>]
+#   -Fake       usa MONITOR_DE_BARRA_FAKE=1 (provedores falsos, sem rede)
+#   -ConfigDir  usa uma pasta de configuracao isolada via MONITOR_DE_BARRA_CONFIG_DIR
+# Sem -ConfigDir, vale o ambiente atual (por padrao %LOCALAPPDATA%\MonitorDeBarra).
 
 param(
     [ValidateRange(4, 600)]
     [int]$Seconds = 20,
 
     [ValidateRange(1, 50)]
-    [int]$OpenAttempts = 5
+    [int]$OpenAttempts = 5,
+
+    [switch]$Fake,
+
+    [string]$ConfigDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +78,15 @@ function Get-RefreshRateHz {
     return $null
 }
 
+$previousFake = $env:MONITOR_DE_BARRA_FAKE
+$previousConfigDir = $env:MONITOR_DE_BARRA_CONFIG_DIR
+if ($Fake) { $env:MONITOR_DE_BARRA_FAKE = '1' }
+if ($ConfigDir) {
+    $resolvedConfigDir = [System.IO.Path]::GetFullPath($ConfigDir)
+    New-Item -ItemType Directory -Force -Path $resolvedConfigDir | Out-Null
+    $env:MONITOR_DE_BARRA_CONFIG_DIR = $resolvedConfigDir
+}
+
 $script:corePid = $null
 $result = [ordered]@{}
 
@@ -84,14 +100,20 @@ try {
     # 1) Núcleo em repouso, sem painel.
     $corePrivate = New-Object 'System.Collections.Generic.List[double]'
     $coreWorkingSet = New-Object 'System.Collections.Generic.List[double]'
+    $corePrivatePeak = 0.0
+    $coreWorkingSetPeak = 0.0
     $uiProcessesIdleMax = 0
     $coreCpuStart = $core.TotalProcessorTime.TotalSeconds
     $idleWatch = [System.Diagnostics.Stopwatch]::StartNew()
     while ($idleWatch.Elapsed.TotalSeconds -lt $Seconds) {
         Start-Sleep -Milliseconds 500
         $core.Refresh()
-        $corePrivate.Add($core.PrivateMemorySize64 / $mb)
-        $coreWorkingSet.Add($core.WorkingSet64 / $mb)
+        $privateSample = $core.PrivateMemorySize64 / $mb
+        $workingSetSample = $core.WorkingSet64 / $mb
+        $corePrivate.Add($privateSample)
+        $coreWorkingSet.Add($workingSetSample)
+        if ($privateSample -gt $corePrivatePeak) { $corePrivatePeak = $privateSample }
+        if ($workingSetSample -gt $coreWorkingSetPeak) { $coreWorkingSetPeak = $workingSetSample }
         $idleUi = (Get-UiProcesses).Count
         if ($idleUi -gt $uiProcessesIdleMax) { $uiProcessesIdleMax = $idleUi }
     }
@@ -99,6 +121,8 @@ try {
     $idleElapsed = $idleWatch.Elapsed.TotalSeconds
     $result.core_private_mb_idle = [math]::Round((Get-Mean $corePrivate), 3)
     $result.core_working_set_mb_idle = [math]::Round((Get-Mean $coreWorkingSet), 3)
+    $result.core_private_mb_idle_peak = [math]::Round($corePrivatePeak, 3)
+    $result.core_working_set_mb_idle_peak = [math]::Round($coreWorkingSetPeak, 3)
     $result.core_cpu_percent_idle = [math]::Round((($coreCpuEnd - $coreCpuStart) / $idleElapsed) * 100.0, 4)
     $result.ui_processes_idle = $uiProcessesIdleMax
 
@@ -107,6 +131,8 @@ try {
     $closeTimes = New-Object 'System.Collections.Generic.List[double]'
     $uiPrivate = 0.0
     $uiWorkingSet = 0.0
+    $uiPrivatePeak = 0.0
+    $uiWorkingSetPeak = 0.0
     $uiCpuPercent = 0.0
     $uiOpenIdleSeconds = [math]::Min(5.0, [math]::Max(2.0, $Seconds / 4.0))
 
@@ -155,8 +181,12 @@ try {
             while ($uiWatch.Elapsed.TotalSeconds -lt $uiOpenIdleSeconds) {
                 Start-Sleep -Milliseconds 500
                 $currentUi = Get-Process -Id $uiProc.Id
-                $uiPrivateSamples.Add($currentUi.PrivateMemorySize64 / $mb)
-                $uiWorkingSetSamples.Add($currentUi.WorkingSet64 / $mb)
+                $uiPrivateSample = $currentUi.PrivateMemorySize64 / $mb
+                $uiWorkingSetSample = $currentUi.WorkingSet64 / $mb
+                $uiPrivateSamples.Add($uiPrivateSample)
+                $uiWorkingSetSamples.Add($uiWorkingSetSample)
+                if ($uiPrivateSample -gt $uiPrivatePeak) { $uiPrivatePeak = $uiPrivateSample }
+                if ($uiWorkingSetSample -gt $uiWorkingSetPeak) { $uiWorkingSetPeak = $uiWorkingSetSample }
             }
             $uiCpuEnd = (Get-Process -Id $uiProc.Id).TotalProcessorTime.TotalSeconds
             $uiElapsed = $uiWatch.Elapsed.TotalSeconds
@@ -212,11 +242,21 @@ try {
     $result.panel_open_p95_ms = [math]::Round($sortedOpen[$p95Index], 1)
     $result.ui_private_mb_open = $uiPrivate
     $result.ui_working_set_mb_open = $uiWorkingSet
+    $result.ui_private_mb_open_peak = [math]::Round($uiPrivatePeak, 3)
+    $result.ui_working_set_mb_open_peak = [math]::Round($uiWorkingSetPeak, 3)
     $result.ui_cpu_percent_open_idle = $uiCpuPercent
     $result.panel_close_ms_max = [math]::Round(($closeTimes | Measure-Object -Maximum).Maximum, 1)
     $result.ui_processes_after_close = (Get-UiProcesses).Count
     $result.core_private_mb_after_close = [math]::Round((Get-Mean $afterPrivate), 3)
-    $result.monitor_refresh_hz = Get-RefreshRateHz
+    $refreshHz = Get-RefreshRateHz
+    $result.monitor_refresh_hz = $refreshHz
+    if ($refreshHz -and $refreshHz -gt 0) {
+        $result.ui_cpu_percent_open_idle_60hz = [math]::Round($uiCpuPercent * 60.0 / $refreshHz, 4)
+    } else {
+        $result.ui_cpu_percent_open_idle_60hz = $null
+    }
+    $result.fake_mode = ($env:MONITOR_DE_BARRA_FAKE -eq '1')
+    $result.config_dir = $env:MONITOR_DE_BARRA_CONFIG_DIR
     $result.captured_at = (Get-Date).ToString('o')
 }
 finally {
@@ -236,6 +276,8 @@ finally {
     Get-UiProcesses | ForEach-Object {
         try { $_.Kill() } catch { }
     }
+    $env:MONITOR_DE_BARRA_FAKE = $previousFake
+    $env:MONITOR_DE_BARRA_CONFIG_DIR = $previousConfigDir
 }
 
 $result | ConvertTo-Json -Depth 4

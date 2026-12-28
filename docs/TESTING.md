@@ -1,158 +1,462 @@
 # Testes e verificação — Monitor de Barra
 
-## Tarefa 12 — Painel de configurações em GPUI
+Este arquivo reúne o que foi verificado de fato na v0.1.0, os comandos e resultados, as
+limitações conhecidas e a matriz do que ficou pendente de autorização ou de ambiente. Nada
+na coluna “Pendente” foi aprovado ou simulado como sucesso.
 
-Ambiente: Windows 11 26H2 (build 26300), Rust 1.101.0, painel `monitor-de-barra-ui` com GPUI 0.3.0 oficial.
+## Ambiente
 
-### Comandos e resultados
+| Item | Valor |
+|---|---|
+| Sistema | Windows 11 Pro 10.0.26300 (26H2), x64 |
+| CPU | AMD Ryzen 7 5700X (8 núcleos, 16 threads) |
+| GPU | NVIDIA GeForce RTX 5070 (D3DKMT e NVML disponíveis; 2 adaptadores + renderizador básico) |
+| Monitor | 2560×1440 a 180 Hz, DPI 100% |
+| Rust | 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`), fixado em `rust-toolchain.toml` |
+| Windows SDK | 10.0.26100.0; `fxc.exe` fora do `PATH`, em `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe` |
+| Painel | `gpui` e `gpui_platform` 0.3.0 oficiais (`=0.3.0`) |
+| Build validada | v0.1.0, código de produção em `9807565` + scripts/docs da Tarefa 14 |
 
-- `cargo test -p monitor-de-barra-ui` — 18 testes passaram em `theme` e `view_model` (mais 0 no binário e 0 doc-tests).
-- `cargo build -p monitor-de-barra-ui` — PASS.
-- `cargo build --release -p monitor-de-barra-ui` — PASS (fxc encontrado, sem erro).
-- `cargo fmt --all -- --check` — PASS.
-- `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
-- `cargo test --workspace` — PASS:
-  - `monitor-core` lib: 94 passaram, 1 ignorado;
-  - `monitor-core` `sensors_service`: 23 passaram;
-  - `monitor-core` `winhttp_local`: 6 passaram;
-  - `monitor-cputemp`: 15 passaram;
-  - `monitor-de-barra` lib: 176 passaram;
-  - `monitor-de-barra` `probe_live`: 1 ignorado; `taskbar_live`: 2 ignorados;
-  - `monitor-de-barra-ui` lib: 18 passaram.
+## Validação final (Tarefa 14, 28/12/2026)
 
-Testes unitários da UI (nomes do plano):
+### Build, formatação, lint e testes
 
-- `initial_tab_is_climate_on_first_run_unless_overridden`
-- `arrow_and_ctrl_tab_changes_cycle_all_tabs`
-- `search_requires_three_chars_and_debounces`
-- `search_results_ignore_stale_request_id`
-- `save_toast_only_on_new_saved_timestamp`
-- `save_failure_sets_banner_until_next_snapshot`
-- `pending_command_disables_only_its_control`
-- `refresh_result_sets_cooldown_and_counts_down`
-- `clear_and_remove_need_confirmation`
-- `helper_state_maps_to_expected_copy_and_action`
-- `preview_empty_when_all_hidden`
-- `accent_contrast_is_at_least_4_5_for_light_and_dark`
-- `high_contrast_uses_system_colors`
-- `palette_tokens_match_design_hex_values`
+| Comando | Resultado |
+|---|---|
+| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.270.720 B, `monitor-de-barra-ui.exe` 15.203.328 B, `monitor-cputemp.exe` 233.984 B |
+| `cargo fmt --all -- --check` | PASS (exit 0) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0, sem avisos) |
+| `cargo test --workspace` | **357 passaram, 4 ignorados, 0 falharam**: `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 6; `monitor-cputemp` 16; `monitor-de-barra` lib 200; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 18; bin 0; doc-tests 0 |
+| `cargo tree -p monitor-de-barra-ui -e normal \| Select-String "gpui\|gpui_platform\|gpui-pre\|gpui-component"` | Somente `gpui v0.3.0`, `gpui-macros v0.3.0`, `gpui_platform v0.3.0`, `gpui_platform_windows v0.3.0`, `gpui_renderer_d3d11 v0.3.0`, `gpui_scheduler v0.3.0`, `gpui_shared_string v0.3.0`, `gpui_sum_tree v0.3.0`, `gpui_util v0.3.0`, `gpui_http_client v0.3.0`, `gpui_refineable`/`gpui_derive_refineable v0.3.0`; nenhum `gpui-pre` ou `gpui-component` |
+| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` com 20 entradas; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5) |
+| `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1` | **PASS** (20/20 checks; ver abaixo) |
 
-Extras: `weather_status_uses_freshness_and_age`, `resolve_honors_theme_and_window_appearance`, `embeds_every_icon_as_svg`.
+O `cargo tree -p monitor-de-barra-ui --depth 1 -e normal` confirmou apenas dependências
+diretas esperadas: `async-channel 2.5.0`, `gpui 0.3.0`, `gpui_platform 0.3.0`,
+`monitor-core`, `raw-window-handle 0.6.2`, `serde_json 1.0.157`, `unicode-segmentation
+1.14.0`, `windows 0.101.0`. O processo principal não tem `gpui` na árvore.
 
-Falha inicial (RED) antes da implementação de `theme`: `cargo test -p monitor-de-barra-ui` falhou com `E0425`/`E0599` (funções e campos de `Palette`/`accent_for_theme` ausentes). Depois da implementação: 16/16 passaram; um teste de busca foi ajustado para checar a pendência depois da segunda busca e os 17 testes atuais passam (GREEN).
+Conteúdo do zip (listado pelo `package.ps1`; o hash SHA-256 final está no relatório da
+Tarefa 14):
 
-### Revisão visual com dados falsos
+```text
+docs/PRIVACY.md                  docs/screenshots/climate.png
+docs/screenshots/panel-dark.png  docs/screenshots/panel-light.png
+docs/screenshots/strip.png       docs/screenshots/system.png
+docs/UNINSTALL.md                docs/ARCHITECTURE.md
+docs/TESTING.md                  docs/PERF.md
+LICENSE                          monitor-cputemp.exe
+monitor-de-barra.exe             monitor-de-barra-ui.exe
+pawnio/AMDFamily17.bin           pawnio/COPYING
+pawnio/IntelMSR.bin              pawnio/NOTICE.md
+README.md                        THIRD-PARTY-NOTICES.md
+```
 
-Execução: `MONITOR_DE_BARRA_FAKE=1 MONITOR_DE_BARRA_CONFIG_DIR=<pasta temporária> target/debug/monitor-de-barra.exe --hidden`, abrindo o painel pela segunda instância (`target/debug/monitor-de-barra.exe --tab painel`).
+### Smoke final (`scripts/smoke.ps1`)
 
-Capturas finais em `docs/screenshots/` (600×680 DIP, `PrintWindow` com fallback de região em `scripts/capture-window.ps1`; o ponteiro é movido para fora da janela antes da captura):
+Modo fake (`MONITOR_DE_BARRA_FAKE=1`), pasta de configuração temporária removida ao fim,
+nenhum UAC/winget/SCM/registro real/Explorer. Resultado: **PASS, 20/20 checks**.
 
-- `panel-light.png` — aba Painel, tema Claro, com foco visível na aba.
+- Início `--hidden`: janela de controle encontrada; núcleo vivo (privados ~73,7 MB no
+  boot, patamar que baixa para ~58,7 MB).
+- `inspect-taskbar.ps1`: exit 0, `found=true`, `visible=true`, `parent_ok=true`,
+  `rect=1970,1400..2204,1432`, `tray_rect` em 2206, `buttons_right=1611`,
+  `overlaps_batteryhub=false`; a faixa está 2 px à esquerda da bandeja e não cruza botões.
+- `monitor-de-barra-ui.exe` em repouso: 0 processos.
+- Abertura pela segunda instância: 1 painel com janela visível; fechamento via
+  `CloseMainWindow`/`WM_CLOSE`: UI sumiu em 755,8 ms (limite 3 s), 0 UI remanescente,
+  núcleo vivo, privados do núcleo 58,695 MB antes → 58,734 MB depois (delta +0,04 MB).
+- Matar o principal com o painel aberto (`Stop-Process -Force`): UI sumiu em 30,3 ms
+  (job object), 0 órfãos de UI ou núcleo.
+- Reinício `--hidden`, nova abertura do painel e fechamento graciosamente com `WM_CLOSE`
+  na janela de controle: núcleo saiu em 102,9 ms, UI sumiu em 0,3 ms, 0 processos
+  remanescentes.
+- O smoke verifica que o núcleo volta ao mesmo patamar depois de fechar o painel
+  (delta ≤ 2 MB). Os valores absolutos de memória/CPU estão acima dos orçamentos e são
+  tratados em `docs/PERF.md`; o smoke não os esconde nem os usa para aprovar desempenho.
+
+### Desempenho final (`scripts/measure-perf.ps1`)
+
+Execuções de 20 s com 5 aberturas, uma com dados reais e config temporária
+(`-ConfigDir`, 04:29:38) e uma em modo fake (`-Fake -ConfigDir`, 04:30:15). Números
+completos, comparação com os orçamentos e evidências em `docs/PERF.md`.
+
+| Critério | Orçamento | Real | Fake | Veredito |
+|---|---:|---:|---:|---|
+| Núcleo ocioso, privados (média) | ≤ 8 MB | 63,9 MB (pico 76,5) | 62,3 MB (pico 72,5) | **FAIL** |
+| Núcleo ocioso, working set (média) | ≤ 25 MB | 57,4 MB | 56,7 MB | **FAIL** |
+| Núcleo ocioso, CPU | ≤ 0,1% | 1,0735% | 1,0815% | **FAIL** |
+| Painéis em repouso | 0 | 0 | 0 | PASS |
+| Abertura p95 | ≤ 600 ms | 344,3 ms | 314,0 ms | PASS |
+| Painel aberto, privados | ≤ 70 MB (alvo 65) | 75,6 MB (pico 75,7) | 76,1 MB (pico 76,3) | **FAIL** |
+| Painel aberto, working set | ≤ 60 MB | 59,0 MB | 59,1 MB | PASS |
+| Painel ocioso, CPU a 60 Hz | ≤ 2% | 0,20% (0,61% a 180 Hz) | 0,30% (0,91% a 180 Hz) | PASS |
+| Fechar painel (máximo) | ≤ 3000 ms | 61,3 ms | 87,6 ms | PASS |
+| Painéis após fechar | 0 | 0 | 0 | PASS |
+| Núcleo após fechar, privados | ≤ 8 MB | 60,6 MB | 59,6 MB | **FAIL** |
+
+Os desvios são regressões de tarefas anteriores (UIA/D2D no processo principal e painel
+GPUI completo), registrados sem alteração de código de produção nesta entrega. A Execução
+extra de 12 s em fake repetiu os mesmos patamares (núcleo 64,8 MB / 58,5 MB WS / 0,75% CPU;
+painel 76,0 MB privados). A decisão sobre o orçamento do painel (≤ 70 MB) e do núcleo fica
+com o usuário, conforme as Global Constraints.
+
+### Verificações adicionais no build release final
+
+- **Modo real, sem fake, config temporária vazia** (`monitor-de-barra.exe --hidden`):
+  `inspect-taskbar.ps1` saiu 0 com `found/visible/parent_ok=true`,
+  `rect=1983,1400..2204,1432`, `tray_rect.left=2206`, `buttons_right=1611`,
+  `overlaps_batteryhub=false`. A segunda instância abriu o painel na aba **Clima**
+  (primeira execução), título “Monitor de Barra”; a árvore UIA mostrou “Clima” e “Agora.
+  Localização não definida, -. Sem leitura.”. `CloseMainWindow` encerrou a UI em 36 ms;
+  `WM_CLOSE` na janela de controle encerrou o núcleo em 48 ms. A pasta de configuração
+  estava **vazia** antes de qualquer salvamento: sem localização, nenhum cache ou
+  chamada de rede foi criado.
+- **20 ciclos de abrir/fechar** no build release com a UI completa (fake, config
+  temporária): 20 PIDs distintos de `monitor-de-barra-ui.exe`, mesmo PID do núcleo em
+  todos, 0 UI remanescente após cada fechamento; abertura mín. 293,8 ms, média 320,7 ms,
+  máx. 368,3 ms; fechamento mín. 40,7 ms, média 74,6 ms, máx. 385,9 ms.
+  `--hidden` e `--autostart` como segunda instância saíram com código 0 sem abrir painel
+  (0 UI). Saída graciosa do núcleo em 34 ms, 0 UI restante.
+- **CLI sem elevação (release, config temporária):**
+  `monitor-cputemp.exe --once` → `ERRO driver PawnIO ausente: dispositivo
+  \\?\GLOBALROOT\Device\PawnIO não encontrado; instale o PawnIO ou execute --once como
+  administrador`, código 1. `monitor-de-barra.exe --cpu-setup` e `--cpu-remove` → código 6
+  cada; `logs\setup.log` só com `unix=… mode=install/remove event=start`, `stage=checking`,
+  `error=not_admin`, `event=exit code=6`; 0 processos residuais. Nada foi instalado.
+- **Estado do sistema após a validação:** `HKCU\...\Run\MonitorDeBarra` ausente,
+  `StartupApproved\Run\MonitorDeBarra` ausente, serviço `MonitorDeBarraCpu` inexistente
+  (`sc query` → 1060), dispositivo PawnIO ausente, `%ProgramFiles%\Monitor de Barra`
+  ausente, 0 processos `monitor-de-barra`/`monitor-de-barra-ui`/`monitor-cputemp`.
+
+### Testes ao vivo (ignorados) — executados em 28/12/2026
+
+Comandos e resultados exatos (todos sem UAC, sem escrita no sistema):
+
+```text
+cargo test -p monitor-core --lib gpu_live_probe -- --ignored --nocapture
+  gpu_live_probe adapters: Ok(["NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 5070", "Microsoft Basic Render Driver"]) nvidia_present=true
+  gpu_live_probe chain: temp_c=52.0 source=d3dkmt adapter=Some("NVIDIA GeForce RTX 5070")
+  gpu_live_probe chain: fallback_init_error=None
+  gpu_live_probe d3dkmt: temp_c=52.0 adapter=Some("NVIDIA GeForce RTX 5070")
+  gpu_live_probe nvml: temp_c=52.0 adapter=Some("NVIDIA GeForce RTX 5070")
+  test result: ok. 1 passed; 0 failed; 0 ignored
+
+cargo test -p monitor-de-barra --test probe_live -- --ignored --nocapture
+  taskbar=65874 orientation=HorizontalBottom bar=(0,0..2560,48) tray_left=2206 buttons_right=1611
+  occupied=[(950,995)…(1567,1611)] elapsed=78.88ms
+  test result: ok. 1 passed; 0 failed
+
+cargo test -p monitor-de-barra --test taskbar_live -- --ignored --nocapture --test-threads=1
+  live_close_and_shutdown_during_open_menu_stay_safe: WM_CLOSE com menu aberto encerrou sem travar;
+    Shutdown com menu aberto retornou em 17.769ms
+  live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up:
+    PlacementChanged(Full) em 48.2446ms; TrayOnly -> Hidden em 146.0919ms;
+    TrayOnly liberado -> Full em 10.2512515s
+  test result: ok. 2 passed; 0 failed
+```
+
+Histórico relevante das mesmas sondas em tarefas anteriores: a Tarefa 8 mediu o primeiro
+snapshot UIA em 68,58 ms (mesmos `tray_left=2206`, `buttons_right=1611`); a Tarefa 9 mediu
+`PlacementChanged(Full)` em 42–56 ms, `TrayOnly -> Hidden` em 132–226 ms e volta em
+10,19–10,20 s; o BatteryHub 1.1.5 está instalado nesta máquina, mas sua janela
+`WirelessBatteryWidget` (57×48) estava invisível nas sondagens, então não entrou em
+`occupied` e `overlaps_batteryhub=false` é o resultado esperado — o caso com widget
+visível não foi exercitado ao vivo.
+
+### Rede, logs e originalidade (conferência estática)
+
+- Hosts de rede no código de produção: apenas `api.open-meteo.com`,
+  `geocoding-api.open-meteo.com`, `ipwho.is`, `ipdata.free`, `freeipapi.com`. Links
+  externos (abertos só por clique, via allowlist exata `ALLOWED_URLS`): `open-meteo.com`,
+  `creativecommons.org`, `www.geonames.org`, `ipdata.co`, `pawnio.eu`,
+  `github.com/namazso/PawnIO`, `github.com/namazso/PawnIO.Modules`. `http://` só aparece em
+  testes (loopback local e caso de downgrade rejeitado).
+- Logs: o app normal só usa `OutputDebugStringW` (`debug_log`), sem URL, cabeçalhos, IP ou
+  coordenadas; `net.rs` não loga URL/cabeçalho/corpo; `logs\setup.log` grava apenas tempo
+  Unix, modo, etapa, categoria de erro e código. Nenhum arquivo de log foi criado no modo
+  real com config temporária antes de salvar.
+- `git grep -i` para `BatteryHub`/`GeodeForge` em `crates/` e `helper/`: nenhuma ocorrência
+  de código copiado; citações existem só em documentação/plano/pesquisa. Nenhum crate do
+  grafo Windows está sob GPL/LGPL/MPL; os únicos arquivos LGPL são os módulos PawnIO em
+  `pawnio\` com `COPYING` e `NOTICE.md`. `THIRD-PARTY-NOTICES.md` lista GPUI 0.3.0,
+  `gpui_platform` 0.3.0, o trecho adaptado de `input.rs`, os crates diretos e as
+  atribuições de dados.
+
+## Testes automatizados por crate (detalhe)
+
+- `monitor-core` (94 + 23 + 6): domínio e formatação, configuração/validação, store atômico
+  com backup/quarentena/schema futuro, WinHTTP local (GET, 429/`Retry-After`, timeout,
+  corpo grande, recusa de downgrade/CRLF), clima/geolocalização/geocodificação/backoff/
+  cache, sensores (D3DKMT, NVML fallback, `SensorService` com deduplicação e backoff),
+  `cpu_ipc` (seqlock, status, faixa), protocolo do painel (`ui_ipc`) e transporte
+  (`ui_transport`: ACL/SID, segunda conexão, reconexão, PID/versão errados).
+- `monitor-cputemp` (16): fórmulas públicas Zen/Intel, offsets de modelo, faixa 1–125 °C,
+  IOCTLs, ordem de procura de módulos (instalado → `pawnio\`), serviço/seqlock/SDDL.
+- `monitor-de-barra` lib (200): estado/comandos, backend/coordenador com portas falsas,
+  workers, autostart (`FakeRegistryOps` + `StartupApproved`), posicionamento e histerese,
+  probe UIA (classificação pura), render D2D/DWrite, ícones de bandeja, `setup_cpu`
+  (16 testes), integração do auxiliar no backend (6) e estado (3).
+- `monitor-de-barra-ui` lib (18): os 14 testes nomeados no plano (`initial_tab_is_climate_on_first_run_unless_overridden`,
+  `arrow_and_ctrl_tab_changes_cycle_all_tabs`, `search_requires_three_chars_and_debounces`,
+  `search_results_ignore_stale_request_id`, `save_toast_only_on_new_saved_timestamp`,
+  `save_failure_sets_banner_until_next_snapshot`, `pending_command_disables_only_its_control`,
+  `refresh_result_sets_cooldown_and_counts_down`, `clear_and_remove_need_confirmation`,
+  `helper_state_maps_to_expected_copy_and_action`, `preview_empty_when_all_hidden`,
+  `accent_contrast_is_at_least_4_5_for_light_and_dark`, `high_contrast_uses_system_colors`,
+  `palette_tokens_match_design_hex_values`) mais `weather_status_uses_freshness_and_age`,
+  `resolve_honors_theme_and_window_appearance`, `embeds_every_icon_as_svg` e
+  `pawnio_link_is_shown_only_for_applicable_helper_states`.
+
+## Painel GPUI — evidências funcionais (Tarefa 12 e validação final)
+
+### Revisão visual e capturas
+
+Execução com dados falsos (`MONITOR_DE_BARRA_FAKE=1` e config temporária), painel aberto
+pela segunda instância. Capturas finais em `docs/screenshots/` (600×680 DIP, `PrintWindow`
+com fallback de região em `scripts/capture-window.ps1`; ponteiro fora da janela):
+
+- `panel-light.png` — aba Painel, tema Claro, foco visível na aba.
 - `panel-dark.png` — aba Painel, tema Escuro.
-- `climate.png` — aba Clima, tema Claro, localização manual em São Paulo com clima atual e “Limpar localização”.
-- `system.png` — aba Sistema, tema Claro, Aparência/Inicialização/CPU/Posição dos indicadores.
+- `climate.png` — aba Clima, tema Claro, localização manual em São Paulo com clima atual e
+  “Limpar localização”.
+- `system.png` — aba Sistema, tema Claro, Aparência/Inicialização/CPU/Posição dos
+  indicadores.
+- `strip.png` — recorte real da barra de tarefas (captura da Tarefa 11, modo fake) com a
+  faixa “GPU 45° | CPU 52° | 28°” ao lado da bandeja.
 
-Revisão visual:
+Revisão visual: em 600×680 e 520×560 DIP não há corte ou sobreposição; em 520×560 o corpo
+rola (`overflow_y_scroll`) e “Atualizar agora” e o rodapé ficam acessíveis; tokens de cor e
+tipografia da seção 6.1 do design, sem roxo, gradiente, emoji como ícone, Mica ou cartão
+dentro de cartão. Tema Claro/Escuro/Sistema troca a janela inteira (barra de título, abas,
+cartões, rodapé) e mostra o toast “Salvo”. Arrastar a barra de título moveu a janela
+(+120,+64 px); duplo clique não maximizou (`IsZoomed=false`). Pedido de redimensionamento
+300×300 resultou em 522×561 de moldura DWM (520×560 DIP de conteúdo).
 
-- Layout em 600×680 e 520×560 DIP: sem corte horizontal; em 520×560 o corpo rola (`overflow_y_scroll`), “Atualizar agora” aparece inteiro ao rolar; a aba Sistema também rola até o rodapé.
-- Sem sobreposição de texto; cartões de prévia, indicadores, atualização, clima e sistema usam os tokens de cor e tipografia da seção 6.1; sem roxo, gradientes, emojis como ícone, Mica ou cartão dentro de cartão.
-- Tema Claro/Escuro/Sistema: clicar “Claro” ou pressionar seta em Aparência troca a janela inteira (barra de título, abas, cartões e rodapé) e mostra o toast “Salvo”.
-- Barra de título: arrastar com o mouse moveu a janela (+120,+64 px no teste); duplo clique não maximizou (`IsZoomed=false`).
-- Redimensionamento mínimo: pedido de 300×300 resultou em 522×561 de moldura DWM (520×560 DIP de conteúdo).
+Estados e controles percorridos em fake: prévia e lista de indicadores na ordem
+configurada; alternar GPU/CPU/Clima atualiza a prévia e gera “Salvo”; setas ↑/↓ trocam a
+ordem e ficam desabilitadas nas bordas; intervalos de Sensores (2/5/10 s) e Clima
+(15/30/60 min) enviam `SetRefresh` e refletem o snapshot; “Atualizar agora” com localização
+mostra “Dados atualizados” e inicia a contagem regressiva (“Atualizar em 4:59” → “4:56”);
+F5 durante o descanso atualiza os sensores e mostra “Sensores atualizados; clima em
+descanso”; sem localização o botão permanece habilitado. O foco que desaparece volta à
+raiz via `on_focus_lost`, preservando F5 e Ctrl+1/2/3.
 
-Estados e controles percorridos:
-
-- Prévia e lista de indicadores na ordem configurada; alternar GPU/CPU/Clima atualiza a prévia e gera “Salvo”; setas ↑/↓ trocam a ordem, desabilitadas nas bordas (cinza, sem clique/foco).
-- Intervalos de Sensores (2/5/10 s) e Clima (15/30/60 min) enviam `SetRefresh` e refletem o snapshot; setas esquerda/direita mudam a opção e o foco.
-- “Atualizar agora” com localização: toast “Dados atualizados” e botão desabilitado com contagem regressiva (“Atualizar em 4:59” → “4:56”); F5 durante o descanso envia `RefreshNow { kind: None }`, atualiza os sensores e mostra “Sensores atualizados; clima em descanso” (o descanso do clima é preservado). Sem localização, o botão permanece habilitado e o toast é “Dados atualizados”.
-- Foco que desaparece (botão desabilitado pela pendência ou troca de aba) volta à raiz via `on_focus_lost`; F5 e Ctrl+1/2/3 continuam funcionando depois de “Atualizar agora” entrar em descanso.
-- Clima: “Detectar por IP” mostra o aviso e só então o botão “Detectar” (envia `UseIpLocation`); “Escolher cidade” mostra “Cidade” e o campo “Buscar cidade...”; busca falsa “sao” aguarda 500 ms e lista “São Paulo, São Paulo, BR”; setas/Enter selecionam; “Limpar localização” abre confirmação inline (“Limpar”/“Cancelar”) e limpa; links de atribuição com `Role::Link`.
-- Sistema: Aparência Claro/Escuro/Sistema; switch “Iniciar com o Windows” com “Abre em segundo plano, sem janela.”; Temperatura da CPU com `NotInstalled`/`Active`/`Removing`/`Installing` etc. (copy e ações cobertas por teste; em fake o auxiliar aparece ativo, “Remover auxiliar” pede confirmação inline e “Tentar novamente”/“Ativar leitura da CPU” retornam `NotReady` inline em vermelho); Posição dos indicadores e fallback; rodapé com versão, Privacidade inline e “Abrir logs”; atribuições Open-Meteo/CC BY 4.0/GeoNames.
+Clima: “Detectar por IP” mostra o aviso e só então habilita “Detectar” (envia
+`UseIpLocation`); “Escolher cidade” mostra “Cidade”/“Buscar cidade...”; a busca fake “sao”
+aguarda 500 ms e lista “São Paulo, São Paulo, BR”; setas/Enter selecionam; “Limpar
+localização” abre confirmação inline (“Limpar”/“Cancelar”); links de atribuição são
+`Role::Link`. Sistema: Aparência; switch “Iniciar com o Windows” com “Abre em segundo
+plano, sem janela.”; cartão “Temperatura da CPU” com os oito estados de `HelperStatus`
+(copy/ações cobertas por teste; em fake aparece ativo, “Remover auxiliar” pede confirmação
+inline; “Ativar leitura da CPU” retorna `NotReady` inline em vermelho até a Tarefa 13);
+“Posição dos indicadores” e fallback; rodapé com versão, Privacidade inline, “Abrir logs”
+e atribuições.
 
 ### Ciclo de vida, foco e minimização forçada
 
-- Botão Fechar (canto superior direito): `monitor-de-barra-ui.exe` encerrou; processo principal permaneceu.
-- `Esc`: mesmo efeito; processo principal permaneceu.
-- Segunda instância com o painel aberto: continua apenas 1 `monitor-de-barra-ui.exe`; o evento `Focus` trouxe a janela existente para primeiro plano.
-- Matar o processo principal: a UI recebeu desconexão do pipe, fechou a janela e saiu (nenhum processo órfão).
-- `ShowWindow(SW_MINIMIZE)`: `IsIconic` ficou verdadeiro e a UI encerrou em até 1 s.
-- `Win+D` (via `SendInput` com LWIN+D): neste Windows/GPUI a janela não recebe `WS_MINIMIZE` (`IsIconic=false`) porque `is_minimizable: false` remove `WS_MINIMIZEBOX`; o shell eleva a área de trabalho acima dela. O verificador de 1 s checa `IsIconic` primeiro e, se o primeiro plano for `Progman`/`WorkerW` e cobrir o centro da nossa janela (`WindowFromPoint`/`GetAncestor`), trata como minimização forçada. Resultado: UI encerrou em ~1,9 s; principal permaneceu. Clicar no desktop ao lado do painel não fecha (o centro da janela continua sendo o próprio painel).
-- Primeira execução integrada (correção de revisão): `monitor-de-barra.exe` sem argumentos e sem localização abriu direto na aba Clima; com `config.json` já contendo localização manual, a abertura padrão seguinte abriu na aba Painel. `--tab` explícito continua vencendo (teste de linha de comando do painel + `PanelTab::resolve_initial`).
-- Link do PawnIO (correção de revisão): o coordenador inclui `Instalar PawnIO` (`https://pawnio.eu/`) em `attribution_links` apenas para `DriverMissing`/`Error`/`Cancelled`; a UI só o exibe no cartão da CPU quando o estado é aplicável e o link vem do snapshot (testes em `state` e `view_model`), e o filtra dos blocos gerais de atribuição.
+- Botão Fechar e Esc: `monitor-de-barra-ui.exe` encerra; o núcleo permanece.
+- Segunda instância com o painel aberto: continua apenas 1 `monitor-de-barra-ui.exe`; o
+  evento `Focus` traz a janela existente para primeiro plano.
+- Matar o principal com o painel aberto: a UI recebe desconexão do pipe e sai; o job object
+  também a encerra (Tarefa 2 e smoke/validação final).
+- `ShowWindow(SW_MINIMIZE)`: `IsIconic` fica verdadeiro e a UI encerra em até 1 s.
+- `Win+D` (via `SendInput` com LWIN+D): neste Windows/GPUI a janela não recebe
+  `WS_MINIMIZE` (`IsIconic=false`) porque `is_minimizable:false` remove `WS_MINIMIZEBOX`;
+  o shell eleva a área de trabalho acima dela. O verificador de 1 s checa `IsIconic` e, se
+  o primeiro plano for `Progman`/`WorkerW` cobrindo o centro da janela
+  (`WindowFromPoint`/`GetAncestor`), trata como minimização forçada. Resultado: UI encerrou
+  em ~1,9 s; o núcleo permaneceu. Clicar no desktop ao lado do painel não fecha.
+- Primeira execução integrada: sem argumentos e sem localização abre direto na aba Clima;
+  com localização manual o padrão seguinte é a aba Painel; `--tab` explícito vence.
+- Link do PawnIO: o coordenador só inclui “Instalar PawnIO” (`https://pawnio.eu/`) em
+  `attribution_links` para `DriverMissing`/`Error`/`Cancelled`; a UI só exibe no cartão da
+  CPU nesses estados e filtra o link dos blocos gerais de atribuição.
+- Abrir/fechar 20 vezes no build final: ver “Verificações adicionais” acima (20 PIDs
+  novos, mesmo núcleo, 0 órfãos).
 
-### Teclado e acessibilidade
+### Teclado e acessibilidade (AccessKit / UIA)
 
-Navegação só com teclado (repetida em dados falsos e reais):
+Navegação só com teclado (repetida em dados falsos e reais): Tab/Shift+Tab percorrem abas
+e controles da aba ativa com anel de foco de 2 DIP na cor de destaque ajustada (contraste
+≥ 4,5:1); controles desabilitados ficam fora da ordem de tabulação. Setas esquerda/direita
+trocam abas e opções; Enter/Espaço ativam abas, botões, switches e opções; Ctrl+1/2/3
+trocam de aba; F5 chama `RefreshNow { kind: None }`; Esc fecha; Enter na busca confirma a
+cidade selecionada. `TextInput`: digitação, acentos, colagem (Ctrl+V com “São Paulo”),
+Ctrl+A, Ctrl+C (clipboard conferido), Ctrl+X, Ctrl+V, Home/End/Delete/Backspace; IME e
+acentos usam `EntityInputHandler` (UTF-16, seleção marcada,
+`replace_and_mark_text_in_range`).
 
-- Tab/Shift+Tab percorrem abas → controles da aba ativa na ordem visual, com anel de foco de 2 DIP na cor de destaque ajustada (contraste ≥ 4,5:1 também sobre o fundo); controles desabilitados ficam fora da ordem de tabulação.
-- Setas esquerda/direita nas abas trocam a aba e movem o foco; Enter/Espaço ativam abas, botões, switches e opções; Ctrl+1/2/3 trocam de aba; F5 chama `RefreshNow { kind: None }`; Esc fecha; Enter no campo de busca confirma a cidade selecionada.
-- TextInput: digitação, acentos, colagem (Ctrl+V com “São Paulo”), Ctrl+A, Ctrl+C (clipboard conferido), Ctrl+X, Ctrl+V, Home/End/Delete/Backspace. IME/acentos usam `EntityInputHandler` (UTF-16, seleção marcada, `replace_and_mark_text_in_range`).
+**Narrador:** `Narrator.exe` foi iniciado e ficou em execução durante a inspeção da Tarefa
+12 (encerrado com Win+Ctrl+Enter no fim). O áudio não é capturável nesta sessão
+automatizada, então **não houve verificação auditiva do Narrador**; a evidência objetiva
+foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba:
 
-Narrador / AccessKit:
+- Janela `ControlType.Window`, nome “Monitor de Barra”; botão “Fechar”
+  (`titlebar-close`).
+- `TabList` (“Seções”) com `TabItem` “Painel” (`tab-panel`), “Clima” (`tab-climate`),
+  “Sistema” (`tab-system`), `Selected=True/False` acompanhando a aba ativa; conteúdo em
+  `TabPanel` (`tab-content`) com o nome da aba.
+- Painel: grupo de prévia com leitura completa (“Prévia na barra de tarefas: GPU 45 °C;
+  CPU 52 °C; Céu limpo · 28 °C.”), linhas como grupos (“GPU: 45 °C. Temperatura da GPU.
+  Visível”), botões “Mover GPU para cima/baixo” (`move-gpu-up/down`…), switches “Mostrar
+  GPU/CPU/Clima” (`switch-*`) com `Toggle=On/Off`, grupos “Intervalo dos sensores”/
+  “Intervalo do clima” com `RadioButton` “2 s/5 s/10 s” e “15/30/60 min” (`sensors-*`,
+  `weather-*`, `Selected=True/False`), botão “Atualizar agora” (`refresh-now`).
+- Clima: grupo “Agora…” com condição/temperatura/horário, grupo “Localização”
+  (`seg-location`) com “Detectar por IP”/“Escolher cidade” (`Selected`), grupo de
+  consentimento IP com o texto do aviso, botão “Detectar cidade pelo IP” (`detect-ip`),
+  campo `Edit` “Cidade” (`city-search-input`, `Value` acompanha o texto), resultados como
+  botões “Escolher São Paulo, São Paulo, BR” com id estável por dados
+  (`place-…-lat-long`), `Hyperlink` de atribuição com id por URL (`climate-link-…`).
+- Sistema: grupos “Aparência”, “Posição dos indicadores”, “Ícones de fallback”, grupo da
+  CPU (“Temperatura da CPU: 52 °C. Auxiliar de CPU em execução.”), botões “Remover
+  auxiliar”/“Ativar leitura da CPU”, switch “Iniciar com o Windows” (`Toggle=Off/On`),
+  “Privacidade” (`privacy-toggle`), “Abrir logs” (`open-logs`) e links de atribuição.
+- Regiões vivas: o toast “Salvo” aparece como `StatusBar` de nome “Salvo” (`panel-toast`)
+  uma vez por salvamento; erro de CPU indisponível aparece como `Text`/`Role::Alert` sem
+  duplicar em banner global; leituras periódicas não criam regiões vivas nem são
+  reanunciadas.
+- **Limitação do GPUI 0.3.0:** `aria-disabled` não é exposto; controles desabilitados
+  visualmente (setas nas bordas, botões durante pendência/descanso) não recebem
+  clique/foco/teclado, mas a UIA os reporta com `enabled=True`.
 
-- `Narrator.exe` foi iniciado e ficou em execução durante a inspeção (o áudio não é capturável nesta sessão automatizada; o processo foi encerrado com Win+Ctrl+Enter no fim). Para evidência objetiva, a árvore UIA exposta pelo AccessKit foi inspecionada com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba.
-- Árvore observada:
-  - Janela `ControlType.Window`, nome “Monitor de Barra”; botão “Fechar” com AutomationId `titlebar-close`.
-  - `TabList` (“Seções”) com `TabItem` “Painel” (`tab-panel`), “Clima” (`tab-climate`), “Sistema” (`tab-system`), `Selected=True/False` acompanhando a aba ativa; conteúdo em `TabPanel` (`tab-content`) com o nome da aba.
-  - Painel: grupo de prévia com leitura completa (“Prévia na barra de tarefas: GPU 45 °C; CPU 52 °C; Céu limpo · 28 °C.”), linhas como grupos (“GPU: 45 °C. Temperatura da GPU. Visível”), botões “Mover GPU para cima/baixo” (`move-gpu-up/down`…), switches “Mostrar GPU/CPU/Clima” (`switch-*`) com `Toggle=On/Off`, grupos “Intervalo dos sensores”/“Intervalo do clima” com `RadioButton` “2 s/5 s/10 s” e “15/30/60 min” (`sensors-*`, `weather-*`, `Selected=True/False` via SelectionItem), botão “Atualizar agora” (`refresh-now`).
-  - Clima: grupo “Agora…” com condição/temperatura/horário, grupo “Localização” (`seg-location`) com opções “Detectar por IP”/“Escolher cidade” (`Selected`), grupo de consentimento IP com o texto do aviso, botão “Detectar cidade pelo IP” (`detect-ip`), campo `Edit` “Cidade” (`city-search-input`, `Value` acompanha o texto), resultados como botões “Escolher São Paulo, São Paulo, BR” com id estável por dados (`place-…-lat-long`), `Hyperlink` de atribuição com id por URL (`climate-link-…`).
-  - Sistema: grupos “Aparência”, “Posição dos indicadores”, “Ícones de fallback”, grupo da CPU (“Temperatura da CPU: 52 °C. Auxiliar de CPU em execução.”), botões “Remover auxiliar”/“Ativar leitura da CPU”, switch “Iniciar com o Windows” (`Toggle=Off/On`), “Privacidade” (`privacy-toggle`), “Abrir logs” (`open-logs`) e links de atribuição.
-  - Regiões vivas: o toast “Salvo” aparece como `StatusBar` de nome “Salvo” (`panel-toast`) uma vez por salvamento; o erro de CPU indisponível aparece como `Text`/`Role::Alert` (“O auxiliar de CPU estará disponível em breve”) sem duplicar em banner global; leituras periódicas não criam regiões vivas nem são reanunciadas.
-- Observação: o GPUI 0.3.0 não expõe `aria-disabled`; controles desabilitados visualmente (setas nas bordas, botões durante pendência/descanso) não recebem clique/foco/teclado, mas a UIA os reporta com `enabled=True`. Registrado como limitação da pilha oficial.
+### Dados reais (Tarefa 12, build de debug + release em 28/12/2026)
 
-### Dados reais
+- GPU real: 41 °C (D3DKMT) exibido na prévia e na linha GPU; no build final
+  `gpu_live_probe` leu 52 °C por D3DKMT e por NVML.
+- CPU sem auxiliar: `Sem leitura` / “Auxiliar não instalado”; “O Windows não expõe a
+  temperatura da CPU. O auxiliar usa o driver assinado PawnIO.” e “Ativar leitura da CPU”.
+- Clima real (Open-Meteo): busca manual “São Paulo” retornou 5 resultados; a seleção
+  mostrou “Agora em São Paulo, Distrito de Coimbra”, ícone de noite, “Céu limpo”, 5 °C,
+  “Atualizado às 03:31” e toast “Salvo”; `config.json` e `weather-cache.json` gravados.
+- Consentimento de IP: antes de escolher “Detectar por IP” não houve chamada a `ipwho.is`
+  (clima “Localização não definida”, sem cache de IP); após “Detectar por IP” → “Detectar”,
+  o clima passou a “Agora em Belo Horizonte, Minas Gerais”, 23 °C, e `config.json` passou a
+  `location.type = "ip"`. No build final, com config temporária e localização `unset`, a
+  pasta permaneceu vazia antes de qualquer salvamento.
+- Início com o Windows (registro real, Tarefa 12): ligar gravou
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MonitorDeBarra =
+  "C:\...\target\debug\monitor-de-barra.exe --autostart"` e o snapshot confirmou o switch
+  com “Salvo”; desligar removeu tanto `Run\MonitorDeBarra` quanto
+  `StartupApproved\Run\MonitorDeBarra` (conferido com `reg query`; ausentes ao fim).
+- “Abrir logs” criou `logs` e respondeu sem erro; “Privacidade” exibiu o texto inline.
+- TextInput real: colagem de “São Paulo” com acentos, Ctrl+A/C/X/V, setas, Home/End/
+  Delete/Backspace; “Nenhuma cidade encontrada.” apareceu para “ao paul”.
 
-Execução: `MONITOR_DE_BARRA_CONFIG_DIR=<pasta temporária> target/debug/monitor-de-barra.exe --hidden` (sem `MONITOR_DE_BARRA_FAKE`) e abertura pela segunda instância.
+## Bandeja, faixa e ícones — evidências ao vivo
 
-- GPU real: 41 °C (D3DKMT) exibido na prévia e na linha GPU.
-- CPU: `Sem leitura` / “Auxiliar não instalado” na linha; na aba Sistema, “O Windows não expõe a temperatura da CPU. O auxiliar usa o driver assinado PawnIO.” e “Ativar leitura da CPU”. O clique não abriu UAC e retornou `NotReady`, mostrado inline: “O auxiliar de CPU estará disponível em breve”.
-- Clima real (Open-Meteo): busca manual “São Paulo” retornou 5 resultados; seta ↓↓ selecionou “São Paulo, Distrito de Coimbra, PT” e Enter mostrou “Agora em São Paulo, Distrito de Coimbra”, ícone de noite, “Céu limpo”, 5 °C, “Atualizado às 03:31” e toast “Salvo”. Configuração gravada em `config.json` com location `manual`; `weather-cache.json` criado.
-- Consentimento de IP: antes de escolher “Detectar por IP” não houve chamada a `ipwho.is` (o clima permaneceu “Localização não definida”, sem cache de IP; o worker já testado em `unset_location_emits_needs_location_without_http`). Só após clicar em “Detectar por IP” e depois em “Detectar” o clima passou a “Agora em Belo Horizonte, Minas Gerais”, 23 °C, “Localização aproximada: Belo Horizonte, Minas Gerais”; `config.json` passou a `location.type = "ip"`.
-- Início com o Windows (registro real): switch ligado gravou `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MonitorDeBarra = "C:\...\target\debug\monitor-de-barra.exe --autostart"` e o snapshot confirmou o switch ligado com “Salvo”; em seguida o switch foi desligado e tanto `Run\MonitorDeBarra` quanto `StartupApproved\Run\MonitorDeBarra` foram removidos (consultados com `reg query`).
-- “Abrir logs” criou a pasta `logs`, o botão saiu da pendência sem banner de erro (comando `OpenLogs` respondido com `Ok`; o coordenador executa `explore` na pasta); “Privacidade” exibiu o texto inline.
-- TextInput real: colagem de “São Paulo” com acentos, Ctrl+A/C/X/V, setas, Home/End/Delete/Backspace; “Nenhuma cidade encontrada.” apareceu para “ao paul”.
+- **Faixa (Tarefa 9):** `strip_demo` na barra real: `inspect-taskbar.ps1` →
+  `found=true, visible=true, parent_ok=true, rect 1970,1400..2204,1432, tray 2206..2560,
+  buttons_right=1611, overlaps_batteryhub=false`; evento `PlacementChanged(Full)`;
+  hover e clique esquerdo em segmento (`HoverChanged`, `SegmentClicked(Cpu)`); clique
+  direito abriu o menu nativo (“Abrir configurações”, “Atualizar agora”, separador, “Sair”)
+  e Esc fechou; o clique em um item do menu não foi acionado ao vivo (mapeamento testado).
+  Após matar o demo: `found=false`, exit 1 e nenhuma janela `MonitorDeBarra.*` órfã.
+- **Captura visual da faixa:** recorte real da barra em `docs/screenshots/strip.png`
+  (tema escuro, modo fake, dados da Tarefa 11). O tema claro real da barra não foi
+  capturado (alternar `SystemUsesLightTheme` alteraria o Windows do usuário sem
+  autorização); o demo `--light` e o teste de pixel
+  `light_and_dark_themes_use_opposite_text_colors` cobrem as cores; o rodapé da Tarefa 9
+  registra a ressalva de que o demo `--light` foi capturado sobre barra escura real.
+- **Fallback e bandeja (Tarefas 9/11):** `taskbar_live` cobre `TrayOnly -> Hidden` em
+  146 ms, retorno a `Full` em 10,25 s e encerramento seguro com menu aberto (`WM_CLOSE`
+  sem travar; `shutdown` com menu aberto em 17,8 ms). Em modo fake com configs
+  `tray_only` + `numeric`, `tray_only` + `single` e `taskbar_preferred`, o script da
+  Tarefa 11 confirmou: faixa oculta em `TrayOnly` (`found=true, visible=false,
+  parent_ok=true`), faixa visível em `taskbar_preferred` (`rect 1970,1400..2204,1432`),
+  3 botões numéricos no overflow (“Clima: Céu limpo · 28 °C”, “CPU 52 °C”, “GPU 45 °C”),
+  1 botão único com dica “GPU 45° · CPU 52° · Clima 28°” e ícone principal na faixa
+  visível; após `WM_CLOSE`, 0 ícones remanescentes e 0 processos. Registro real
+  (`HKCU\...\Run\MonitorDeBarra`) permaneceu ausente durante todos os casos fake.
+- **Tema e foco:** `SystemUsesLightTheme=0` (barra escura) na máquina; troca de tema do
+  painel verificada; troca de tema do Windows ao vivo não testada.
+- **Menus/itens:** abrir/fechar menu nativo da bandeja e da faixa verificado; o clique
+  real em itens específicos do menu (Abrir configurações, GPU/CPU/Clima, Atualizar agora,
+  Sair) não foi automatizado ao vivo — apenas o mapeamento puro e o encaminhamento por
+  eventos/backend em testes.
 
-## Tarefa 13 — Ativação e remoção do auxiliar de CPU com UAC
+## Auxiliar de CPU — Tarefa 13 (sintético + CLI não elevada)
 
-Status: implementação e testes sintéticos concluídos. A validação manual com UAC, `winget`, SCM e `%ProgramFiles%` reais está pendente de autorização explícita do usuário e não foi executada nem simulada como sucesso.
-
-### Comandos e resultados
-
-- `cargo fmt --all -- --check` — PASS.
-- `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
-- `cargo test --workspace` — PASS:
-  - `monitor-core` lib: 94 passaram, 1 ignorado;
-  - `monitor-core` `sensors_service`: 23 passaram; `winhttp_local`: 6 passaram;
-  - `monitor-cputemp`: 16 passaram (1 novo);
-  - `monitor-de-barra` lib: 200 passaram (16 de `setup_cpu`, 6 novos de backend, 3 de estado);
-  - `monitor-de-barra` bin: 0; `probe_live`: 1 ignorado; `taskbar_live`: 2 ignorados;
-  - `monitor-de-barra-ui` lib: 18 passaram; doc-tests: 0.
-- `cargo build -p monitor-de-barra` — PASS.
-- Verificação real do caminho não elevado: `target/debug/monitor-de-barra.exe --cpu-setup` e `--cpu-remove` com `MONITOR_DE_BARRA_CONFIG_DIR` temporário e sessão sem privilégio de administrador retornaram `6`, sem criar janela, bandeja, painel ou processo residual, e gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` e `code=6` (nada tocou PawnIO, winget, SCM ou Program Files).
-
-### TDD (RED/GREEN)
-
-- RED 1: `crates/app/src/setup_cpu.rs` criado só com os testes de funções puras e `pub mod setup_cpu;` em `lib.rs`; `cargo test -p monitor-de-barra --lib setup_cpu` falhou na compilação com `E0425`/`E0433` (funções e tipos de `setup_cpu` ausentes), 67 erros.
-- GREEN 1: implementação de `setup_cpu.rs`; 16/16 testes de `setup_cpu` passaram (uma expectativa de relógio virtual foi corrigida no teste).
-- RED 2: testes novos de estado e backend adicionados antes da implementação; `cargo test -p monitor-de-barra --lib` falhou com `E0432` (`state::HelperAction`), `E0407` (`launch_helper_setup`/`sample_cpu_reading` fora de `BackendPorts`), `E0422`/`E0599`/`E0609` (`CpuReading`, `HelperFinished`, `pending_helper`, `ConfigChange::Helper` ausentes).
-- GREEN 2: implementação em `state.rs`, `backend.rs`, `main.rs` e ajuste de módulos do `cputemp`; 200/200 testes da lib passaram.
+Status: implementação, testes sintéticos e caminho não elevado concluídos. A validação
+manual com UAC, `winget`, SCM e `%ProgramFiles%` reais **não foi executada** nem simulada
+como sucesso; depende de autorização explícita do usuário.
 
 ### Cobertura sintética (sem UAC, winget, SCM ou Program Files)
 
-- `setup_cpu` (16): `service_bin_path_uses_program_files_cpu_helper`, `required_files_lists_helper_and_three_pawnio_files`, `missing_required_files_detects_complete_and_incomplete_package_layout`, `resolve_source_file_falls_back_to_repo_helper_pawnio_in_dev_layout`, `copy_helper_files_copies_required_and_optional_notice`, `remove_helper_dir_only_deletes_folders_with_our_files`, `exit_code_to_status_maps_all_documented_codes`, `setup_error_maps_to_cli_exit_codes`, `setup_command_args_and_mode_parsing`, `setup_stage_labels_are_stable`, `winget_arguments_match_plan`, `find_winget_searches_path_then_local_appdata`, `wait_for_condition_uses_virtual_clock_until_timeout`, `reading_poll_accepts_ok_and_unsupported_and_times_out_on_publisher_errors`, `is_admin_returns_bool_without_panicking`, `setup_log_appends_stage_and_exit_lines_inside_config_dir`.
-- `state` (3): `cpu_helper_commands_validate_to_helper_actions` (substitui o antigo `cpu_helper_commands_return_not_ready`), `plan_helper_request_handles_busy_noop_and_start`, `helper_status_from_reading_maps_ipc_results`.
-- `backend` (6, com `MockPorts`): `activate_helper_marks_installing_launches_and_completes_after_finish` (inclui atualização de sensores durante `Installing` sem sobrescrever o estado e outro comando atendido durante o setup), `helper_exit_zero_maps_ipc_reading_to_status_and_keeps_ok`, `helper_exit_errors_publish_status_and_reply_internal_or_cancelled` (códigos 2, 3, 4, 5, 6, 11, 1223, -1, -2, 1), `remove_helper_marks_removing_and_sets_not_installed_on_code_10`, `helper_requests_are_busy_while_pending_and_noop_when_already_in_target_state`, `helper_finish_after_disconnect_updates_state_and_stale_events_are_ignored`.
-- `monitor-cputemp` (1): `module_candidates_prefer_installed_pawnio_subfolder` (o serviço instalado em `cpu-helper` procura os módulos em `cpu-helper\pawnio`).
+- `setup_cpu` (16): `service_bin_path_uses_program_files_cpu_helper`,
+  `required_files_lists_helper_and_three_pawnio_files`,
+  `missing_required_files_detects_complete_and_incomplete_package_layout`,
+  `resolve_source_file_falls_back_to_repo_helper_pawnio_in_dev_layout`,
+  `copy_helper_files_copies_required_and_optional_notice`,
+  `remove_helper_dir_only_deletes_folders_with_our_files`,
+  `exit_code_to_status_maps_all_documented_codes`,
+  `setup_error_maps_to_cli_exit_codes`, `setup_command_args_and_mode_parsing`,
+  `setup_stage_labels_are_stable`, `winget_arguments_match_plan`,
+  `find_winget_searches_path_then_local_appdata`,
+  `wait_for_condition_uses_virtual_clock_until_timeout`,
+  `reading_poll_accepts_ok_and_unsupported_and_times_out_on_publisher_errors`,
+  `is_admin_returns_bool_without_panicking`,
+  `setup_log_appends_stage_and_exit_lines_inside_config_dir`.
+- `state` (3): `cpu_helper_commands_validate_to_helper_actions`,
+  `plan_helper_request_handles_busy_noop_and_start`,
+  `helper_status_from_reading_maps_ipc_results`.
+- `backend` (6, com `MockPorts`): `activate_helper_marks_installing_launches_and_completes_after_finish`,
+  `helper_exit_zero_maps_ipc_reading_to_status_and_keeps_ok`,
+  `helper_exit_errors_publish_status_and_reply_internal_or_cancelled` (códigos 2, 3, 4, 5,
+  6, 11, 1223, -1, -2, 1), `remove_helper_marks_removing_and_sets_not_installed_on_code_10`,
+  `helper_requests_are_busy_while_pending_and_noop_when_already_in_target_state`,
+  `helper_finish_after_disconnect_updates_state_and_stale_events_are_ignored`.
+- `monitor-cputemp` (1): `module_candidates_prefer_installed_pawnio_subfolder`.
 
-### Pendente de autorização do usuário (teste manual com UAC)
+### Caminho real não elevado (Tarefa 13 em debug; repetido na Tarefa 14 em release)
 
-Nada abaixo foi executado; os testes automatizados usam portas falsas e não abrem UAC.
+`monitor-de-barra.exe --cpu-setup` e `--cpu-remove` com config temporária e sessão sem
+privilégio retornaram `6`, sem criar janela, bandeja, painel ou processo residual, e
+gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` e
+`code=6`. Nada tocou PawnIO, `winget`, SCM ou `%ProgramFiles%`. `monitor-cputemp.exe
+--once` sem elevação terminou com código 1 e a mensagem de driver PawnIO ausente.
 
-1. Clicar “Ativar leitura da CPU”; aceitar o UAC; confirmar instalação do PawnIO via winget e criação do serviço (`sc query MonitorDeBarraCpu`), com a UI passando por “Instalando…” até “Auxiliar de CPU em execução”.
-2. Rodar `monitor-cputemp.exe --once` elevado e comparar a leitura com Windows/HWiNFO/BatteryHub.
-3. Confirmar que a faixa mostra a temperatura da CPU em ±2 °C do valor de referência e atualiza a cada 5 s.
-4. Testar o cancelamento do UAC (deve mostrar “A instalação foi cancelada.” e permitir “Tentar novamente”).
-5. Clicar “Remover auxiliar”; confirmar que o serviço sumiu, a pasta `%ProgramFiles%\Monitor de Barra\cpu-helper` sumiu, o PawnIO permaneceu e a UI voltou para “Ativar leitura da CPU”.
-6. Conferir `setup.log` e o log de Serviços do Windows após cada operação.
+## Segurança de UAC e do sistema
 
-Passos de remoção manual e códigos de saída: `docs/UNINSTALL.md`.
+- Nenhum prompt de UAC foi aberto ou aceito em nenhuma tarefa (1 a 14). Nenhuma
+  instalação/remoção elevada, criação de serviço, instalação de driver ou cópia para
+  `%ProgramFiles%` foi executada.
+- Os fluxos elevados reais (`Ativar leitura da CPU`, `Remover auxiliar`, `winget`,
+  Serviço `MonitorDeBarraCpu`, `monitor-cputemp.exe --once` elevado) usam fakes nos testes
+  e só serão executados com o usuário presente e autorização explícita.
+- A CLI `--cpu-setup`/`--cpu-remove` não elevada foi executada de propósito como teste
+  negativo: retorna 6 antes de qualquer efeito.
+- O registro real `HKCU\...\Run\MonitorDeBarra` foi ligado e desligado pela UI apenas na
+  Tarefa 12 (com verificação de remoção ao final). Na Tarefa 14, smoke, medições e
+  validações rodaram com `MONITOR_DE_BARRA_FAKE=1` ou com o caminho real sem salvar
+  (`--hidden`, config temporária vazia); `Run` e `StartupApproved` permaneceram ausentes.
+- O Explorer não foi reiniciado; nenhuma chave de tema ou configuração do Windows foi
+  alterada.
+
+## Pendências explícitas (não verificadas)
+
+| Item | Situação | Observação |
+|---|---|---|
+| UAC real: instalar auxiliar | **Pendente** de autorização explícita | Clicar “Ativar leitura da CPU”, aceitar UAC, confirmar PawnIO via `winget`, serviço `MonitorDeBarraCpu` e UI passando por “Instalando…” até ativo |
+| UAC real: `monitor-cputemp.exe --once` elevado e ±2 °C | **Pendente** | Comparar com Windows/HWiNFO/BatteryHub; confirmar atualização a cada 5 s na faixa |
+| UAC real: cancelar e remover | **Pendente** | Cancelar UAC → “A instalação foi cancelada.”; remover → serviço e pasta do auxiliar somem, PawnIO permanece, UI volta a “Ativar leitura da CPU” |
+| Reinício do Explorer (`TaskbarCreated`) | **Pendente** | Exige autorização; caminho implementado e compilado, não disparado ao vivo |
+| Windows 10 22H2 | **Pendente** | Sem VM/PC real; fallback existe, faixa não prometida |
+| Faixa sem vão com janela real ocupando o espaço | **Pendente** | Geometria e histerese cobertas por testes unitários e `taskbar_live` cobre `TrayOnly`; falta ocupar o vão ao vivo por 3 s e ver a volta em ≥10 s |
+| BatteryHub com widget visível | **Pendente** | BatteryHub 1.1.5 instalado, mas `WirelessBatteryWidget` invisível nas sondagens; sobreposição real não exercitada |
+| Intel GPU / AMD GPU | **Pendente / não suportado (Intel)** | Só RTX 5070 testada; Intel GPU fica `—` por design; AMD D3DKMT não testado nesta máquina |
+| CPU Intel (módulo `IntelMSR.bin`) | **Pendente** | Fórmulas testadas unitariamente; sem hardware Intel nesta máquina |
+| DPI 150% | **Pendente** | Testes unitários de escala 1,5/2,0 e manifest per-monitor v2; ao vivo só 100% |
+| Outras taxas de atualização | **Pendente** | Só 180 Hz medida; orçamento de CPU normalizado para 60 Hz |
+| Tema claro real da barra / troca de tema do Windows | **Pendente** | Só barra escura (`SystemUsesLightTheme=0`) ao vivo; tema claro coberto por teste de pixel e demo `--light` (ressalva da Tarefa 9) |
+| Alto Contraste e mudança de aparência do Windows ao vivo | **Pendente** | `Palette::high_contrast`/`resolve` testados; tema do painel trocado pela UI em fake, não com o Windows em Alto Contraste |
+| Suspensão/retomada de energia ao vivo | **Pendente** | `Resumed` e refresh atrasado cobertos por testes; `WM_POWERBROADCAST` real não exercitado |
+| Clique real em itens dos menus nativos (faixa e bandeja) | **Pendente** | Menus abertos/fechados ao vivo; seleção coberta por mapeamento puro/testes |
+| Troca em tempo real para ícones numéricos/único pela UI | **Pendente** | Modos verificados em processos separados (Tarefa 11) e por testes; não houve clique ao vivo na UI observando os ícones da bandeja mudarem |
+| Offline real (sem rede) e `Retry-After` real | **Pendente** | Testes unitários, cache e WinHTTP local cobrem; desligar a rede exige autorização |
+| Reinstalar sobre instalação existente / atualização de versão | **Pendente** | Sem instalador; não testado sobrescrever pasta em uso |
+| Narrador com áudio | **Pendente** | Processo iniciado e árvore UIA/AccessKit inspecionada; sem captura de áudio nesta sessão |
+| `aria-disabled` em controles desabilitados | **Limitação da pilha oficial** | GPUI 0.3.0 não expõe `aria-disabled`; comportamento funcional de desabilitado ok |
+| Orçamentos de memória/CPU | **Desvio medido (FAIL)** | Núcleo e painel acima dos orçamentos; números e evidências em `docs/PERF.md` |
+| Assinatura de código / SmartScreen | **Não aplicável nesta versão** | Binários sem assinatura; aviso do SmartScreen pode aparecer |
