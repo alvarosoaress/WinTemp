@@ -4,7 +4,7 @@
 //!
 //! Conecta ao named pipe do usuário atual com timeout de 2 s, envia o `Hello`
 //! (protocolo, PID e `--tab`) e só então abre a janela. Falha de conexão mostra
-//! a mensagem nativa em pt-BR e sai com código 2. O processo nunca esconde a
+//! a mensagem nativa bilíngue e sai com código 2. O processo nunca esconde a
 //! janela: fechar a última janela (ou receber `Shutdown`/desconexão) encerra.
 
 use std::time::Duration;
@@ -51,7 +51,7 @@ fn show_connection_error() {
     unsafe {
         let _ = MessageBoxW(
             None,
-            w!("Abra o Monitor de Barra pela bandeja"),
+            w!("Open Monitor de Barra from the tray.\nAbra o Monitor de Barra pela bandeja."),
             w!("Monitor de Barra"),
             MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONWARNING.0),
         );

@@ -37,6 +37,9 @@ recorte real da barra de tarefas desta máquina (Windows 11 build 26300, 2560×1
   quando o vão reaparece, exige 3 snapshots válidos do mesmo modo cobrindo pelo menos 10 s.
   O modo “Ícones da bandeja” fica na bandeja até você trocar; ao escolher “Na barra de
   tarefas”, a faixa volta na hora no monitor escolhido se houver vão.
+- **Idioma:** inglês por padrão, com opção de português do Brasil em **Sistema →
+  Aparência → Idioma**. A escolha vale para o painel, a faixa, a bandeja, os menus de
+  contexto, as dicas e o clima, e fica salva em `config.json`.
 - **Painel de configurações:** três abas (Painel, Clima, Sistema) para ordem e
   visibilidade dos indicadores, intervalos de sensores (2, 5 ou 10 s) e clima (15, 30 ou
   60 min), “Atualizar agora”, tema Claro/Escuro/Sistema, ícones da GPU/CPU/clima (incluindo

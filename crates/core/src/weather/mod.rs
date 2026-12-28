@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::config::{LocationSetting, Place, PlaceSource};
 use crate::config_store::StoreError;
 use crate::domain::{WeatherCondition, WmoCode};
+use crate::i18n::{Language, fill, strings};
 use crate::net::{HttpClient, HttpError, HttpResponse};
 
 pub mod cache;
@@ -29,8 +30,8 @@ pub mod open_meteo;
 
 pub use cache::{WEATHER_CACHE_SCHEMA, WeatherCache};
 
-/// Atribuição dos dados meteorológicos (CC BY 4.0) exibida junto ao clima.
-pub const WEATHER_ATTRIBUTION: &str = "Dados meteorológicos: Open-Meteo.com (CC BY 4.0)";
+/// Atribuição canônica dos dados meteorológicos (CC BY 4.0), usada na validação do cache.
+pub const WEATHER_ATTRIBUTION: &str = "Weather data: Open-Meteo.com (CC BY 4.0)";
 /// Atribuição exigida quando a localização veio do `ipdata.free`.
 pub const IPDATA_ATTRIBUTION: &str = "IP geolocation by ipdata.co";
 /// Atribuição exibida na busca manual de cidades.
@@ -157,6 +158,29 @@ pub enum WeatherError {
 }
 
 impl WeatherError {
+    /// Mensagem para a interface no idioma escolhido.
+    pub fn localized_message(&self, language: Language) -> String {
+        let t = strings(language);
+        match self {
+            Self::InvalidInput(detail) => detail.clone(),
+            Self::Network(_) => t.weather_error_network.to_string(),
+            Self::RateLimited {
+                retry_after_secs: Some(secs),
+            } => fill(
+                t.weather_error_rate_limited_secs,
+                &[("secs", &secs.to_string())],
+            ),
+            Self::RateLimited {
+                retry_after_secs: None,
+            } => t.weather_error_rate_limited.to_string(),
+            Self::Http { status, .. } => {
+                fill(t.weather_error_http, &[("status", &status.to_string())])
+            }
+            Self::InvalidResponse(_) => t.weather_error_invalid_response.to_string(),
+            Self::NoLocation => t.weather_error_no_location.to_string(),
+        }
+    }
+
     /// Segundos de `Retry-After` quando o serviço os informou.
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
@@ -496,8 +520,12 @@ impl WeatherEngine {
         open_meteo::fetch_current(self.client.as_ref(), place)
     }
 
-    pub fn search_places(&self, query: &str) -> Result<Vec<Place>, WeatherError> {
-        geocode::search(self.client.as_ref(), query)
+    pub fn search_places(
+        &self,
+        query: &str,
+        language: Language,
+    ) -> Result<Vec<Place>, WeatherError> {
+        geocode::search(self.client.as_ref(), query, language)
     }
 
     pub fn age_state(fetched_at_unix: Option<i64>, now_unix: i64) -> Freshness {

@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{IconKind, IndicatorKind, MonitorInfo, WeatherIcon};
+pub use crate::i18n::Language;
+use crate::i18n::{fill, strings};
 
 /// Versão de schema gravada por esta build.
 pub const CURRENT_SCHEMA: u32 = 1;
@@ -36,6 +38,7 @@ pub struct Config {
     pub tray: TrayConfig,
     pub startup: StartupConfig,
     pub theme: Theme,
+    pub language: Language,
     pub icons: IconConfig,
 }
 
@@ -49,6 +52,7 @@ impl Default for Config {
             tray: TrayConfig::default(),
             startup: StartupConfig::default(),
             theme: Theme::default(),
+            language: Language::default(),
             icons: IconConfig::default(),
         }
     }
@@ -530,6 +534,38 @@ impl fmt::Display for ConfigError {
     }
 }
 
+impl ConfigError {
+    /// Mensagem no idioma da interface.
+    pub fn localized(&self, language: Language) -> String {
+        let t = strings(language);
+        match self {
+            Self::FutureVersion { found, supported } => fill(
+                t.config_future_version,
+                &[
+                    ("found", &found.to_string()),
+                    ("supported", &supported.to_string()),
+                ],
+            ),
+            Self::InvalidSensorsInterval(value) => fill(
+                t.config_invalid_sensors_interval,
+                &[("value", &value.to_string())],
+            ),
+            Self::InvalidWeatherInterval(value) => fill(
+                t.config_invalid_weather_interval,
+                &[("value", &value.to_string())],
+            ),
+            Self::InvalidIndicatorOrder => t.config_invalid_indicator_order.to_string(),
+            Self::InvalidPlaceName => t.config_invalid_place_name.to_string(),
+            Self::InvalidPlaceCoordinates => t.config_invalid_place_coords.to_string(),
+            Self::InvalidMonitor => t.config_invalid_monitor.to_string(),
+            Self::InvalidTrayPosition => fill(
+                t.config_invalid_tray_position,
+                &[("max", &MAX_POSITION_DIP.to_string())],
+            ),
+        }
+    }
+}
+
 impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
@@ -579,6 +615,7 @@ mod tests {
         assert_eq!(cfg.tray.mode, TrayMode::TaskbarPreferred);
         assert_eq!(cfg.tray.fallback_icon_mode, FallbackIconMode::Numeric);
         assert_eq!(cfg.theme, Theme::System);
+        assert_eq!(cfg.language, Language::English);
         assert!(!cfg.startup.with_windows);
         assert_eq!(cfg.clone().validate(), Ok(()));
     }
@@ -825,7 +862,26 @@ mod tests {
         assert_eq!(cfg.refresh.weather_mins, 30);
         assert_eq!(cfg.tray.mode, TrayMode::TaskbarPreferred);
         assert_eq!(cfg.weather.location, LocationSetting::Unset);
+        assert_eq!(cfg.language, Language::English);
         assert_eq!(cfg.icons, IconConfig::default());
+    }
+
+    #[test]
+    fn language_serializes_and_old_config_defaults_to_english() {
+        assert_eq!(
+            serde_json::to_string(&Language::PortugueseBrazil).unwrap(),
+            "\"pt_br\""
+        );
+        let cfg = Config {
+            language: Language::PortugueseBrazil,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"language\":\"pt_br\""), "{json}");
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.language, Language::PortugueseBrazil);
+        let old: Config = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.language, Language::English);
     }
 
     #[test]

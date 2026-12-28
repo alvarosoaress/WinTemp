@@ -3,8 +3,9 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use monitor_core::config::{MonitorChoice, resolve_monitor_device};
+use monitor_core::config::{Language, MonitorChoice, resolve_monitor_device};
 use monitor_core::domain::MonitorInfo;
+use monitor_core::i18n::strings;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -28,31 +29,50 @@ pub fn monitor_number(device: &str) -> Option<u32> {
     device[start..].parse::<u32>().ok()
 }
 
-/// Rótulo do monitor para a interface (`Monitor 1 · 2560×1440 (principal)`).
-pub fn monitor_label(device: &str, width: i32, height: i32, primary: bool) -> String {
+/// Rótulo do monitor para a interface (`Monitor 1 · 2560×1440 (primary)`).
+pub fn monitor_label(
+    device: &str,
+    width: i32,
+    height: i32,
+    primary: bool,
+    language: Language,
+) -> String {
     let prefix = match monitor_number(device) {
         Some(number) => format!("Monitor {number}"),
         None => "Monitor".to_owned(),
     };
-    let suffix = if primary { " (principal)" } else { "" };
+    let suffix = if primary {
+        strings(language).monitor_primary_suffix
+    } else {
+        ""
+    };
     format!("{prefix} · {width}×{height}{suffix}")
 }
 
+struct MonitorEnumeration {
+    monitors: Vec<MonitorInfo>,
+    language: Language,
+}
+
 /// Enumera os monitores detectados, ordenados por número e depois por dispositivo.
-pub fn enumerate_monitors() -> Vec<MonitorInfo> {
-    let mut monitors: Vec<MonitorInfo> = Vec::new();
+pub fn enumerate_monitors(language: Language) -> Vec<MonitorInfo> {
+    let mut enumeration = MonitorEnumeration {
+        monitors: Vec::new(),
+        language,
+    };
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
             None,
             Some(monitor_proc),
-            LPARAM(&mut monitors as *mut Vec<MonitorInfo> as isize),
+            LPARAM(&mut enumeration as *mut MonitorEnumeration as isize),
         );
     }
     let taskbars: Vec<String> = taskbar_candidates()
         .into_iter()
         .map(|(_, device)| device)
         .collect();
+    let mut monitors = enumeration.monitors;
     mark_taskbars(&mut monitors, &taskbars);
     monitors.sort_by_key(|monitor| {
         (
@@ -115,7 +135,7 @@ pub struct TaskbarTarget {
 
 /// Resolve a barra de tarefas do monitor escolhido, com fallback para a barra principal.
 pub fn resolve_taskbar(choice: &MonitorChoice) -> Option<TaskbarTarget> {
-    let monitors = enumerate_monitors();
+    let monitors = enumerate_monitors(Language::default());
     let device = resolve_monitor_device(choice, &monitors);
     let candidates = taskbar_candidates();
     let hwnd = match pick_for_device(device.as_deref(), &candidates) {
@@ -137,7 +157,7 @@ unsafe extern "system" fn monitor_proc(
     _rect: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
-    let monitors = unsafe { &mut *(lparam.0 as *mut Vec<MonitorInfo>) };
+    let enumeration = unsafe { &mut *(lparam.0 as *mut MonitorEnumeration) };
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO) }.as_bool() {
@@ -146,8 +166,8 @@ unsafe extern "system" fn monitor_proc(
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         let primary = info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
-        let label = monitor_label(&device, width, height, primary);
-        monitors.push(MonitorInfo {
+        let label = monitor_label(&device, width, height, primary, enumeration.language);
+        enumeration.monitors.push(MonitorInfo {
             device,
             label,
             primary,
@@ -205,15 +225,25 @@ mod tests {
     #[test]
     fn monitor_label_formats_number_resolution_and_primary() {
         assert_eq!(
-            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, true),
+            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, true, Language::English),
+            "Monitor 1 · 2560×1440 (primary)"
+        );
+        assert_eq!(
+            monitor_label(
+                "\\\\.\\DISPLAY1",
+                2560,
+                1440,
+                true,
+                Language::PortugueseBrazil
+            ),
             "Monitor 1 · 2560×1440 (principal)"
         );
         assert_eq!(
-            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, false),
+            monitor_label("\\\\.\\DISPLAY1", 2560, 1440, false, Language::English),
             "Monitor 1 · 2560×1440"
         );
         assert_eq!(
-            monitor_label("\\\\.\\NO_NUMBER", 1920, 1080, false),
+            monitor_label("\\\\.\\NO_NUMBER", 1920, 1080, false, Language::English),
             "Monitor · 1920×1080"
         );
     }

@@ -4,20 +4,22 @@
 //! Este módulo não acessa Windows, rede nem disco.
 
 use monitor_core::config::{
-    Config, ConfigError, IconConfig, LocationSetting, Place, PlaceSource, RefreshKind,
+    Config, ConfigError, IconConfig, Language, LocationSetting, Place, PlaceSource, RefreshKind,
 };
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{
     IndicatorKind, IndicatorState, IndicatorView, MonitorInfo, PlacementMode, ReadingState,
     UNAVAILABLE_TEXT, UnavailableReason, WeatherIcon, format_temp_full, format_temp_strip,
 };
+use monitor_core::i18n::{
+    EXIT_NO_READING, ensure_weather_freshness_note as ensure_freshness_note, freshness_note,
+    helper_exit_message, strings,
+};
 use monitor_core::ui_ipc::{
     AppSnapshot, AttributionLink, ConfigLoadStatus, HelperStatus, ReadingsView, SaveStatus,
     UiCommand, UiError, UiErrorCode, UiValue, WeatherView,
 };
-use monitor_core::weather::{
-    Freshness, GEOCODING_ATTRIBUTION, IPDATA_ATTRIBUTION, WEATHER_ATTRIBUTION, WeatherNow,
-};
+use monitor_core::weather::{Freshness, WeatherNow};
 
 /// Descanso mínimo entre pedidos manuais de atualização do clima, em segundos.
 pub const MANUAL_REFRESH_COOLDOWN_SECS: i64 = 300;
@@ -36,9 +38,6 @@ pub const PAWNIO_URL: &str = "https://pawnio.eu/";
 pub const PAWNIO_GITHUB_URL: &str = "https://github.com/namazso/PawnIO";
 /// URL dos módulos do PawnIO no GitHub.
 pub const PAWNIO_MODULES_URL: &str = "https://github.com/namazso/PawnIO.Modules";
-/// Rótulo do link de instalação/ajuda do PawnIO exibido quando o auxiliar precisa dele.
-pub const PAWNIO_ATTRIBUTION: &str = "Instalar PawnIO";
-
 /// Allowlist exata de URLs que o coordenador pode abrir no navegador.
 pub const ALLOWED_URLS: [&str; 7] = [
     OPEN_METEO_URL,
@@ -116,7 +115,10 @@ pub fn plan_helper_request(current: &HelperStatus, action: HelperAction) -> Help
 }
 
 /// Converte a leitura única do IPC (feita após `--cpu-setup` sair com 0) em status.
-pub fn helper_status_from_reading(result: Result<CpuReading, CpuIpcError>) -> HelperStatus {
+pub fn helper_status_from_reading(
+    result: Result<CpuReading, CpuIpcError>,
+    language: Language,
+) -> HelperStatus {
     match result {
         Ok(reading) => HelperStatus::Active {
             temp_c: reading.temp_c,
@@ -125,8 +127,8 @@ pub fn helper_status_from_reading(result: Result<CpuReading, CpuIpcError>) -> He
         Err(CpuIpcError::UnsupportedCpu) => HelperStatus::UnsupportedCpu,
         Err(CpuIpcError::DriverMissing) => HelperStatus::DriverMissing,
         Err(_) => HelperStatus::Error {
-            code: crate::setup_cpu::EXIT_NO_READING,
-            message: crate::setup_cpu::exit_code_message(crate::setup_cpu::EXIT_NO_READING),
+            code: EXIT_NO_READING,
+            message: helper_exit_message(language, EXIT_NO_READING),
         },
     }
 }
@@ -138,16 +140,25 @@ pub fn is_url_allowed(url: &str) -> bool {
 
 /// Monta o snapshot tipado enviado ao painel e à bandeja.
 pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
+    let language = input.config.language;
     let mut indicators = Vec::new();
     for kind in input.config.indicators.visible_in_order() {
         let indicator = match kind {
-            IndicatorKind::Gpu => {
-                sensor_indicator(IndicatorKind::Gpu, &input.readings.gpu, input.config.icons)
+            IndicatorKind::Gpu => sensor_indicator(
+                IndicatorKind::Gpu,
+                &input.readings.gpu,
+                input.config.icons,
+                language,
+            ),
+            IndicatorKind::Cpu => sensor_indicator(
+                IndicatorKind::Cpu,
+                &input.readings.cpu,
+                input.config.icons,
+                language,
+            ),
+            IndicatorKind::Weather => {
+                weather_indicator(input.weather, input.config.icons, language)
             }
-            IndicatorKind::Cpu => {
-                sensor_indicator(IndicatorKind::Cpu, &input.readings.cpu, input.config.icons)
-            }
-            IndicatorKind::Weather => weather_indicator(input.weather, input.config.icons),
         };
         indicators.push(indicator);
     }
@@ -163,12 +174,18 @@ pub fn build_snapshot(input: &AppSnapshotInput<'_>) -> AppSnapshot {
         helper: input.helper.clone(),
         placement_mode: input.placement_mode,
         first_run: matches!(input.config.weather.location, LocationSetting::Unset),
-        attribution_links: attribution_links(input.weather.place.as_ref(), input.helper),
+        attribution_links: attribution_links(input.weather.place.as_ref(), input.helper, language),
         startup_effective: input.startup_effective,
     }
 }
 
-fn sensor_indicator(kind: IndicatorKind, state: &ReadingState, icons: IconConfig) -> IndicatorView {
+fn sensor_indicator(
+    kind: IndicatorKind,
+    state: &ReadingState,
+    icons: IconConfig,
+    language: Language,
+) -> IndicatorView {
+    let t = strings(language);
     let label = match kind {
         IndicatorKind::Gpu => "GPU",
         IndicatorKind::Cpu => "CPU",
@@ -184,22 +201,26 @@ fn sensor_indicator(kind: IndicatorKind, state: &ReadingState, icons: IconConfig
         ReadingState::Stale { value_c, .. } => (
             format_temp_strip(*value_c),
             IndicatorState::Stale,
-            format!("{label} {} · leitura atrasada", format_temp_full(*value_c)),
+            format!(
+                "{label} {} · {}",
+                format_temp_full(*value_c),
+                t.sensor_stale_read
+            ),
         ),
         ReadingState::Loading => (
             UNAVAILABLE_TEXT.to_string(),
             IndicatorState::Loading,
-            "Aguardando leitura".to_string(),
+            t.sensor_waiting.to_string(),
         ),
         ReadingState::Unavailable(reason) => (
             UNAVAILABLE_TEXT.to_string(),
             IndicatorState::Unavailable,
-            reason.label_pt_br().to_string(),
+            reason.label(language).to_string(),
         ),
         ReadingState::Error => (
             UNAVAILABLE_TEXT.to_string(),
             IndicatorState::Error,
-            "Falha ao ler o sensor".to_string(),
+            t.sensor_read_failed.to_string(),
         ),
     };
     IndicatorView {
@@ -224,42 +245,28 @@ pub fn format_updated_hhmm(fetched_at_unix: i64, utc_offset_seconds: i32) -> Str
 /// `None` quando não há horário (`Freshness::Missing`). Para dados velhos o
 /// marcador (`Desatualizado` / `Muito desatualizado`) vem antes do horário.
 pub fn weather_freshness_note(
+    language: Language,
     fetched_at_unix: i64,
     utc_offset_seconds: i32,
     freshness: Freshness,
 ) -> Option<String> {
     let time = format_updated_hhmm(fetched_at_unix, utc_offset_seconds);
-    match freshness {
-        Freshness::Missing => None,
-        Freshness::Fresh => Some(format!("Atualizado às {time}")),
-        Freshness::Stale => Some(format!("Desatualizado · Atualizado às {time}")),
-        Freshness::VeryOld => Some(format!("Muito desatualizado · Atualizado às {time}")),
-    }
+    freshness_note(language, &time, freshness)
 }
 
-/// Garante que a dica de um indicador de clima velho não pareça atual.
-fn ensure_weather_freshness_note(base: String, freshness: Freshness) -> String {
-    let lower = base.to_lowercase();
-    match freshness {
-        Freshness::Stale if !lower.contains("desatualizado") => {
-            format!("{base} · Desatualizado")
-        }
-        Freshness::VeryOld if !lower.contains("muito desatualizado") => {
-            format!("{base} · Muito desatualizado")
-        }
-        _ => base,
-    }
-}
-
-pub(crate) fn weather_indicator(view: &WeatherView, icons: IconConfig) -> IndicatorView {
+pub(crate) fn weather_indicator(
+    view: &WeatherView,
+    icons: IconConfig,
+    language: Language,
+) -> IndicatorView {
     let base = if !view.description.trim().is_empty() {
         view.description.trim().to_string()
     } else if !view.label.trim().is_empty() {
         view.label.trim().to_string()
     } else {
-        "Clima indisponível".to_string()
+        strings(language).weather_unavailable.to_string()
     };
-    let detail = ensure_weather_freshness_note(base, view.freshness);
+    let detail = ensure_freshness_note(language, base, view.freshness);
     let (text, state) = match view.state {
         IndicatorState::Ok | IndicatorState::Stale => match view.temp_c {
             Some(temp) if temp.is_finite() => (format_temp_strip(temp), view.state),
@@ -283,6 +290,8 @@ pub fn validate_command(
     now_unix: i64,
     last_manual_refresh: Option<i64>,
 ) -> Result<ConfigChange, UiError> {
+    let language = config.language;
+    let t = strings(language);
     match command {
         UiCommand::SetIndicatorVisible { kind, visible } => Ok(ConfigChange::Config(
             validate_candidate(config, |candidate| {
@@ -293,7 +302,7 @@ pub fn validate_command(
             if !matches!(*delta, -1 | 1) {
                 return Err(UiError::new(
                     UiErrorCode::InvalidInput,
-                    "direção de movimento inválida",
+                    t.error_move_direction,
                 ));
             }
             Ok(ConfigChange::Config(validate_candidate(
@@ -323,6 +332,10 @@ pub fn validate_command(
         UiCommand::SetTheme { theme } => Ok(ConfigChange::Config(validate_candidate(
             config,
             |candidate| candidate.theme = *theme,
+        )?)),
+        UiCommand::SetLanguage { language } => Ok(ConfigChange::Config(validate_candidate(
+            config,
+            |candidate| candidate.language = *language,
         )?)),
         UiCommand::SetGpuIcon { icon } => Ok(ConfigChange::Config(validate_candidate(
             config,
@@ -359,7 +372,7 @@ pub fn validate_command(
             |candidate| candidate.weather.location = LocationSetting::Ip,
         )?)),
         UiCommand::SetManualLocation { place } => {
-            validate_place(place)?;
+            validate_place(place, language)?;
             let mut normalized = place.clone();
             normalized.source = PlaceSource::Manual;
             Ok(ConfigChange::Config(validate_candidate(
@@ -378,7 +391,7 @@ pub fn validate_command(
             if trimmed.chars().count() < 3 {
                 return Err(UiError::new(
                     UiErrorCode::InvalidInput,
-                    "A busca precisa de pelo menos 3 caracteres",
+                    t.error_search_min_chars,
                 ));
             }
             Ok(ConfigChange::SearchPlaces {
@@ -396,7 +409,7 @@ pub fn validate_command(
                     if !has_location(config) {
                         return Err(UiError::new(
                             UiErrorCode::NoLocation,
-                            "Localização não definida",
+                            t.error_location_not_set,
                         ));
                     }
                     let (weather_updated, weather_retry_after_secs) =
@@ -428,7 +441,7 @@ pub fn validate_command(
             } else {
                 Err(UiError::new(
                     UiErrorCode::UnsupportedUrl,
-                    "Link não permitido",
+                    t.error_link_not_allowed,
                 ))
             }
         }
@@ -444,36 +457,39 @@ fn validate_candidate(
 ) -> Result<Config, UiError> {
     let mut candidate = config.clone();
     mutate(&mut candidate);
-    candidate.validate().map_err(config_error_to_ui_error)?;
+    candidate
+        .validate()
+        .map_err(|error| config_error_to_ui_error(error, config.language))?;
     Ok(candidate)
 }
 
-fn config_error_to_ui_error(error: ConfigError) -> UiError {
+fn config_error_to_ui_error(error: ConfigError, language: Language) -> UiError {
     match error {
         ConfigError::FutureVersion { .. } => {
-            UiError::new(UiErrorCode::SaveFailed, error.to_string())
+            UiError::new(UiErrorCode::SaveFailed, error.localized(language))
         }
-        _ => UiError::new(UiErrorCode::InvalidInput, error.to_string()),
+        _ => UiError::new(UiErrorCode::InvalidInput, error.localized(language)),
     }
 }
 
-fn validate_place(place: &Place) -> Result<(), UiError> {
+fn validate_place(place: &Place, language: Language) -> Result<(), UiError> {
+    let t = strings(language);
     if place.name.trim().is_empty() {
         return Err(UiError::new(
             UiErrorCode::InvalidInput,
-            "O nome da cidade não pode ficar vazio",
+            t.error_city_name_empty,
         ));
     }
     if !place.latitude.is_finite() || !(-90.0..=90.0).contains(&place.latitude) {
         return Err(UiError::new(
             UiErrorCode::InvalidInput,
-            "Latitude fora da faixa válida",
+            t.error_latitude_range,
         ));
     }
     if !place.longitude.is_finite() || !(-180.0..=180.0).contains(&place.longitude) {
         return Err(UiError::new(
             UiErrorCode::InvalidInput,
-            "Longitude fora da faixa válida",
+            t.error_longitude_range,
         ));
     }
     Ok(())
@@ -512,7 +528,8 @@ pub fn refresh_allowed(last: Option<i64>, now: i64) -> Result<(), u64> {
 }
 
 /// Deriva o estado do auxiliar de CPU a partir da leitura da CPU.
-pub fn derive_helper_status(cpu: &ReadingState) -> HelperStatus {
+pub fn derive_helper_status(cpu: &ReadingState, language: Language) -> HelperStatus {
+    let t = strings(language);
     match cpu {
         ReadingState::Ok {
             value_c,
@@ -532,78 +549,86 @@ pub fn derive_helper_status(cpu: &ReadingState) -> HelperStatus {
         }
         ReadingState::Unavailable(_) => HelperStatus::Error {
             code: 0,
-            message: "Sem leitura da CPU".to_string(),
+            message: t.helper_no_cpu_reading.to_string(),
         },
         ReadingState::Error => HelperStatus::Error {
             code: 0,
-            message: "Falha ao ler a CPU".to_string(),
+            message: t.helper_read_failed.to_string(),
         },
         ReadingState::Loading => HelperStatus::NotInstalled,
     }
 }
 
 /// Clima ainda carregando (estado inicial do coordenador).
-pub fn weather_loading() -> WeatherView {
+pub fn weather_loading(language: Language) -> WeatherView {
+    let t = strings(language);
     WeatherView {
         state: IndicatorState::Loading,
         temp_c: None,
-        label: "Carregando".to_string(),
+        label: t.weather_loading_label.to_string(),
         icon: WeatherIcon::Unknown,
         place: None,
         updated_at_unix: None,
         freshness: Freshness::Missing,
-        description: "Carregando dados do clima".to_string(),
+        description: t.weather_loading_description.to_string(),
     }
 }
 
 /// Clima sem localização definida (consentimento ainda não dado).
-pub fn weather_needs_location() -> WeatherView {
+pub fn weather_needs_location(language: Language) -> WeatherView {
+    let label = strings(language).weather_location_missing.to_string();
     WeatherView {
         state: IndicatorState::Unavailable,
         temp_c: None,
-        label: "Localização não definida".to_string(),
+        description: label.clone(),
+        label,
         icon: WeatherIcon::Unknown,
         place: None,
         updated_at_unix: None,
         freshness: Freshness::Missing,
-        description: "Localização não definida".to_string(),
     }
 }
 
 /// Clima indisponível sem cache e sem rede.
-pub fn weather_offline() -> WeatherView {
+pub fn weather_offline(language: Language) -> WeatherView {
+    let label = strings(language).weather_offline.to_string();
     WeatherView {
         state: IndicatorState::Unavailable,
         temp_c: None,
-        label: "Sem conexão".to_string(),
+        description: label.clone(),
+        label,
         icon: WeatherIcon::Unknown,
         place: None,
         updated_at_unix: None,
         freshness: Freshness::Missing,
-        description: "Sem conexão".to_string(),
     }
 }
 
 /// Clima pronto a partir do cache ou de uma resposta válida.
 pub fn weather_ready(
+    language: Language,
     place: Option<&Place>,
     weather: &WeatherNow,
     fetched_at_unix: i64,
     freshness: Freshness,
 ) -> WeatherView {
     let condition = weather.condition();
-    let label = condition.label_pt_br().to_string();
+    let label = condition.label(language).to_string();
     let icon = condition.icon();
     let state = if freshness == Freshness::Fresh {
         IndicatorState::Ok
     } else {
         IndicatorState::Stale
     };
-    let description =
-        match weather_freshness_note(fetched_at_unix, weather.utc_offset_seconds, freshness) {
-            Some(note) => format!("{label} · {} · {note}", format_temp_full(weather.temp_c)),
-            None => format!("{label} · {}", format_temp_full(weather.temp_c)),
-        };
+    let description = match weather_freshness_note(
+        language,
+        fetched_at_unix,
+        weather.utc_offset_seconds,
+        freshness,
+    ) {
+        Some(note) => format!("{label} · {} · {note}", format_temp_full(weather.temp_c)),
+        None => format!("{label} · {}", format_temp_full(weather.temp_c)),
+    };
     WeatherView {
         state,
         temp_c: Some(weather.temp_c),
@@ -626,30 +651,35 @@ pub fn helper_needs_pawnio_link(helper: &HelperStatus) -> bool {
 }
 
 /// Links de atribuição (e ajuda do PawnIO, quando aplicável) exibidos no painel.
-pub fn attribution_links(place: Option<&Place>, helper: &HelperStatus) -> Vec<AttributionLink> {
+pub fn attribution_links(
+    place: Option<&Place>,
+    helper: &HelperStatus,
+    language: Language,
+) -> Vec<AttributionLink> {
+    let t = strings(language);
     let mut links = vec![
         AttributionLink {
-            label: WEATHER_ATTRIBUTION.to_string(),
+            label: t.attribution_weather.to_string(),
             url: OPEN_METEO_URL.to_string(),
         },
         AttributionLink {
-            label: "Licença CC BY 4.0".to_string(),
+            label: t.attribution_cc_by.to_string(),
             url: CC_BY_4_URL.to_string(),
         },
         AttributionLink {
-            label: GEOCODING_ATTRIBUTION.to_string(),
+            label: t.attribution_geocoding.to_string(),
             url: GEONAMES_URL.to_string(),
         },
     ];
     if place.is_some_and(|place| place.source == PlaceSource::IpData) {
         links.push(AttributionLink {
-            label: IPDATA_ATTRIBUTION.to_string(),
+            label: t.attribution_ipdata.to_string(),
             url: IPDATA_URL.to_string(),
         });
     }
     if helper_needs_pawnio_link(helper) {
         links.push(AttributionLink {
-            label: PAWNIO_ATTRIBUTION.to_string(),
+            label: t.attribution_pawnio.to_string(),
             url: PAWNIO_URL.to_string(),
         });
     }
@@ -664,7 +694,7 @@ mod tests {
         TrayMode, WeatherIconChoice,
     };
     use monitor_core::domain::{IconKind, MonitorInfo};
-    use monitor_core::weather::{WEATHER_CACHE_SCHEMA, WeatherProviderId};
+    use monitor_core::weather::{WEATHER_ATTRIBUTION, WEATHER_CACHE_SCHEMA, WeatherProviderId};
 
     fn manual_place() -> Place {
         Place {
@@ -708,6 +738,7 @@ mod tests {
 
     fn test_weather_view() -> WeatherView {
         weather_ready(
+            Language::English,
             Some(&manual_place()),
             &weather_now(28.0),
             1_700_000_000,
@@ -722,7 +753,7 @@ mod tests {
     ) -> AppSnapshot {
         let save_status = SaveStatus::Idle;
         let load_status = ConfigLoadStatus::Normal;
-        let helper = derive_helper_status(&readings.cpu);
+        let helper = derive_helper_status(&readings.cpu, Language::English);
         build_snapshot(&AppSnapshotInput {
             version: "0.1.0",
             save_status: &save_status,
@@ -750,7 +781,7 @@ mod tests {
             gpu: reading_ok(45.0),
             cpu: ReadingState::Unavailable(UnavailableReason::NeedsSetup),
         };
-        let weather = weather_needs_location();
+        let weather = weather_needs_location(Language::English);
         let snapshot = snapshot_for(&config, &readings, &weather);
 
         assert_eq!(snapshot.version, "0.1.0");
@@ -760,9 +791,7 @@ mod tests {
         assert_eq!(snapshot.indicators[0].text, UNAVAILABLE_TEXT);
         assert_eq!(snapshot.indicators[0].state, IndicatorState::Unavailable);
         assert!(
-            snapshot.indicators[0]
-                .detail
-                .contains("Localização não definida"),
+            snapshot.indicators[0].detail.contains("Location not set"),
             "{}",
             snapshot.indicators[0].detail
         );
@@ -780,7 +809,7 @@ mod tests {
             .expect("CPU visível");
         assert_eq!(cpu.text, UNAVAILABLE_TEXT);
         assert_eq!(cpu.state, IndicatorState::Unavailable);
-        assert_eq!(cpu.detail, "Auxiliar não instalado");
+        assert_eq!(cpu.detail, "Helper not installed");
         assert_eq!(cpu.icon, IconKind::Cpu);
     }
 
@@ -827,12 +856,9 @@ mod tests {
         let mut ip_weather = weather.clone();
         ip_weather.place.as_mut().unwrap().source = PlaceSource::IpData;
         let snapshot = snapshot_for(&config, &readings, &ip_weather);
-        assert!(
-            snapshot
-                .attribution_links
-                .iter()
-                .any(|link| link.url == IPDATA_URL && link.label == IPDATA_ATTRIBUTION)
-        );
+        assert!(snapshot.attribution_links.iter().any(|link| {
+            link.url == IPDATA_URL && link.label == strings(Language::English).attribution_ipdata
+        }));
     }
 
     #[test]
@@ -859,13 +885,18 @@ mod tests {
             ),
             (HelperStatus::Cancelled, true),
         ];
+        let language = Language::English;
         for (helper, expected) in cases {
-            let links = attribution_links(None, &helper);
+            let links = attribution_links(None, &helper, language);
             let pawnio: Vec<&AttributionLink> =
                 links.iter().filter(|link| link.url == PAWNIO_URL).collect();
             if expected {
                 assert_eq!(pawnio.len(), 1, "{helper:?}");
-                assert_eq!(pawnio[0].label, PAWNIO_ATTRIBUTION, "{helper:?}");
+                assert_eq!(
+                    pawnio[0].label,
+                    strings(language).attribution_pawnio,
+                    "{helper:?}"
+                );
                 assert!(is_url_allowed(&pawnio[0].url), "{helper:?}");
             } else {
                 assert!(pawnio.is_empty(), "{helper:?}");
@@ -883,7 +914,7 @@ mod tests {
             gpu: reading_ok(45.0),
             cpu: ReadingState::Unavailable(UnavailableReason::DriverMissing),
         };
-        let weather = weather_needs_location();
+        let weather = weather_needs_location(Language::English);
         let save_status = SaveStatus::Idle;
         let load_status = ConfigLoadStatus::Normal;
         let helper = HelperStatus::DriverMissing;
@@ -899,12 +930,9 @@ mod tests {
             startup_effective: false,
             monitors: &[],
         });
-        assert!(
-            snapshot
-                .attribution_links
-                .iter()
-                .any(|link| { link.url == PAWNIO_URL && link.label == PAWNIO_ATTRIBUTION })
-        );
+        assert!(snapshot.attribution_links.iter().any(|link| {
+            link.url == PAWNIO_URL && link.label == strings(Language::English).attribution_pawnio
+        }));
 
         let helper = HelperStatus::NotInstalled;
         let snapshot = build_snapshot(&AppSnapshotInput {
@@ -993,7 +1021,7 @@ mod tests {
         let weather = test_weather_view();
         let save_status = SaveStatus::Idle;
         let load_status = ConfigLoadStatus::Normal;
-        let helper = derive_helper_status(&readings.cpu);
+        let helper = derive_helper_status(&readings.cpu, Language::English);
         let snapshot = build_snapshot(&AppSnapshotInput {
             version: "0.1.0",
             save_status: &save_status,
@@ -1469,18 +1497,18 @@ mod tests {
             at_unix_ms: 1_234,
         };
         assert_eq!(
-            helper_status_from_reading(Ok(reading)),
+            helper_status_from_reading(Ok(reading), Language::English),
             HelperStatus::Active {
                 temp_c: 52.5,
                 at_unix_ms: 1_234
             }
         );
         assert_eq!(
-            helper_status_from_reading(Err(CpuIpcError::UnsupportedCpu)),
+            helper_status_from_reading(Err(CpuIpcError::UnsupportedCpu), Language::English),
             HelperStatus::UnsupportedCpu
         );
         assert_eq!(
-            helper_status_from_reading(Err(CpuIpcError::DriverMissing)),
+            helper_status_from_reading(Err(CpuIpcError::DriverMissing), Language::English),
             HelperStatus::DriverMissing
         );
         for error in [
@@ -1491,17 +1519,95 @@ mod tests {
             CpuIpcError::BadMagic,
             CpuIpcError::BadVersion,
         ] {
-            match helper_status_from_reading(Err(error)) {
+            match helper_status_from_reading(Err(error), Language::English) {
                 HelperStatus::Error { code, message } => {
                     assert_eq!(code, 5, "{error:?}");
-                    assert!(
-                        message.contains("Reinicie o Windows"),
-                        "{error:?}: {message}"
-                    );
+                    assert!(message.contains("Restart Windows"), "{error:?}: {message}");
                 }
                 other => panic!("{error:?}: esperado Error 5, veio {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn set_language_command_changes_candidate_and_localizes_snapshot() {
+        let config = Config::default();
+        assert_eq!(config.language, Language::English);
+        let change = validate_command(
+            &config,
+            &UiCommand::SetLanguage {
+                language: Language::PortugueseBrazil,
+            },
+            0,
+            None,
+        )
+        .unwrap();
+        let ConfigChange::Config(candidate) = change else {
+            panic!("esperado ConfigChange::Config");
+        };
+        assert_eq!(candidate.language, Language::PortugueseBrazil);
+        assert_eq!(config.language, Language::English, "original intacto");
+
+        let readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: ReadingState::Unavailable(UnavailableReason::NeedsSetup),
+        };
+        let weather = weather_needs_location(Language::PortugueseBrazil);
+        let snapshot = snapshot_for(&candidate, &readings, &weather);
+        let cpu = snapshot
+            .indicators
+            .iter()
+            .find(|view| view.kind == IndicatorKind::Cpu)
+            .expect("CPU visível");
+        assert_eq!(cpu.detail, "Auxiliar não instalado");
+        assert!(
+            snapshot
+                .attribution_links
+                .iter()
+                .any(|link| link.label == "Dados meteorológicos: Open-Meteo.com (CC BY 4.0)")
+        );
+
+        let english_readings = ReadingsView {
+            gpu: reading_ok(45.0),
+            cpu: ReadingState::Unavailable(UnavailableReason::NeedsSetup),
+        };
+        let english_weather = weather_needs_location(Language::English);
+        let english_snapshot = snapshot_for(&config, &english_readings, &english_weather);
+        let cpu = english_snapshot
+            .indicators
+            .iter()
+            .find(|view| view.kind == IndicatorKind::Cpu)
+            .expect("CPU visível");
+        assert_eq!(cpu.detail, "Helper not installed");
+    }
+
+    #[test]
+    fn invalid_commands_use_the_configured_language() {
+        let mut config = Config {
+            language: Language::PortugueseBrazil,
+            ..Config::default()
+        };
+        let error = validate_command(
+            &config,
+            &UiCommand::SearchPlaces {
+                query: "ab".to_string(),
+            },
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "A busca precisa de pelo menos 3 caracteres");
+        config.language = Language::English;
+        let error = validate_command(
+            &config,
+            &UiCommand::SearchPlaces {
+                query: "ab".to_string(),
+            },
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "Type at least 3 characters.");
     }
 
     #[test]
@@ -1537,10 +1643,10 @@ mod tests {
             gpu: reading_ok(45.0),
             cpu: reading_ok(52.0),
         };
-        let weather = weather_needs_location();
+        let weather = weather_needs_location(Language::English);
         let save_status = SaveStatus::Idle;
         let load_status = ConfigLoadStatus::Normal;
-        let helper = derive_helper_status(&readings.cpu);
+        let helper = derive_helper_status(&readings.cpu, Language::English);
         for effective in [false, true] {
             let snapshot = build_snapshot(&AppSnapshotInput {
                 version: "0.1.0",
@@ -1829,19 +1935,25 @@ mod tests {
     #[test]
     fn weather_ready_marks_old_cache_as_stale_and_keeps_value() {
         let now = weather_now(28.0);
-        let view = weather_ready(Some(&manual_place()), &now, 100, Freshness::VeryOld);
+        let view = weather_ready(
+            Language::English,
+            Some(&manual_place()),
+            &now,
+            100,
+            Freshness::VeryOld,
+        );
         assert_eq!(view.state, IndicatorState::Stale);
         assert_eq!(view.freshness, Freshness::VeryOld);
         assert_eq!(view.temp_c, Some(28.0));
         assert_eq!(view.updated_at_unix, Some(100));
         assert_eq!(WEATHER_CACHE_SCHEMA, 1);
         assert!(
-            view.description.contains("Muito desatualizado"),
+            view.description.contains("Very stale"),
             "{}",
             view.description
         );
         assert!(
-            view.description.contains("Atualizado às"),
+            view.description.contains("Updated at"),
             "{}",
             view.description
         );
@@ -1852,23 +1964,36 @@ mod tests {
         // 1_700_000_000 UTC = 2023-11-14 22:13:20; com -03:00 => 19:13.
         assert_eq!(format_updated_hhmm(1_700_000_000, -3 * 3600), "19:13");
         let now = weather_now(28.0);
-        let fresh = weather_ready(Some(&manual_place()), &now, 1_700_000_000, Freshness::Fresh);
-        assert_eq!(fresh.description, "Céu limpo · 28 °C · Atualizado às 19:13");
-        let fresh_indicator = weather_indicator(&fresh, IconConfig::default());
+        let fresh = weather_ready(
+            Language::English,
+            Some(&manual_place()),
+            &now,
+            1_700_000_000,
+            Freshness::Fresh,
+        );
+        assert_eq!(fresh.description, "Clear sky · 28 °C · Updated at 19:13");
+        let fresh_indicator = weather_indicator(&fresh, IconConfig::default(), Language::English);
         assert_eq!(fresh_indicator.state, IndicatorState::Ok);
         assert_eq!(fresh_indicator.detail, fresh.description);
 
-        let stale = weather_ready(Some(&manual_place()), &now, 1_700_000_000, Freshness::Stale);
+        let stale = weather_ready(
+            Language::English,
+            Some(&manual_place()),
+            &now,
+            1_700_000_000,
+            Freshness::Stale,
+        );
         assert_eq!(
             stale.description,
-            "Céu limpo · 28 °C · Desatualizado · Atualizado às 19:13"
+            "Clear sky · 28 °C · Stale · Updated at 19:13"
         );
-        let stale_indicator = weather_indicator(&stale, IconConfig::default());
+        let stale_indicator = weather_indicator(&stale, IconConfig::default(), Language::English);
         assert_eq!(stale_indicator.state, IndicatorState::Stale);
-        assert!(stale_indicator.detail.contains("Desatualizado"));
-        assert!(stale_indicator.detail.contains("Atualizado às 19:13"));
+        assert!(stale_indicator.detail.contains("Stale"));
+        assert!(stale_indicator.detail.contains("Updated at 19:13"));
 
         let very_old = weather_ready(
+            Language::English,
             Some(&manual_place()),
             &now,
             1_700_000_000,
@@ -1876,35 +2001,46 @@ mod tests {
         );
         assert_eq!(
             very_old.description,
-            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
+            "Clear sky · 28 °C · Very stale · Updated at 19:13"
         );
-        let old_indicator = weather_indicator(&very_old, IconConfig::default());
+        let old_indicator = weather_indicator(&very_old, IconConfig::default(), Language::English);
         assert_eq!(old_indicator.state, IndicatorState::Stale);
-        assert!(old_indicator.detail.contains("Muito desatualizado"));
-        assert!(old_indicator.detail.contains("Atualizado às 19:13"));
+        assert!(old_indicator.detail.contains("Very stale"));
+        assert!(old_indicator.detail.contains("Updated at 19:13"));
+
+        let pt_br = weather_ready(
+            Language::PortugueseBrazil,
+            Some(&manual_place()),
+            &now,
+            1_700_000_000,
+            Freshness::Stale,
+        );
+        assert_eq!(
+            pt_br.description,
+            "Céu limpo · 28 °C · Desatualizado · Atualizado às 19:13"
+        );
     }
 
     #[test]
     fn weather_indicator_appends_stale_marker_when_description_lacks_it() {
         // Snapshots/descrições antigas ou construídas sem nota ainda recebem o marcador.
         let mut view = test_weather_view();
-        view.description = "Céu limpo · 28 °C".to_string();
+        view.description = "Clear sky · 28 °C".to_string();
         view.freshness = Freshness::Stale;
         view.state = IndicatorState::Stale;
-        let stale = weather_indicator(&view, IconConfig::default());
-        assert_eq!(stale.detail, "Céu limpo · 28 °C · Desatualizado");
+        let stale = weather_indicator(&view, IconConfig::default(), Language::English);
+        assert_eq!(stale.detail, "Clear sky · 28 °C · Stale");
 
         view.freshness = Freshness::VeryOld;
-        let old = weather_indicator(&view, IconConfig::default());
-        assert_eq!(old.detail, "Céu limpo · 28 °C · Muito desatualizado");
+        let old = weather_indicator(&view, IconConfig::default(), Language::English);
+        assert_eq!(old.detail, "Clear sky · 28 °C · Very stale");
 
         // Não duplica o marcador quando a descrição já o traz.
-        view.description =
-            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13".to_string();
-        let old = weather_indicator(&view, IconConfig::default());
+        view.description = "Clear sky · 28 °C · Very stale · Updated at 19:13".to_string();
+        let old = weather_indicator(&view, IconConfig::default(), Language::English);
         assert_eq!(
             old.detail,
-            "Céu limpo · 28 °C · Muito desatualizado · Atualizado às 19:13"
+            "Clear sky · 28 °C · Very stale · Updated at 19:13"
         );
     }
 }

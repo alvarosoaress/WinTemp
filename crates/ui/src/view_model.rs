@@ -2,17 +2,17 @@
 
 use std::collections::HashMap;
 
-use monitor_core::config::{LocationSetting, Place, RefreshKind};
-use monitor_core::domain::{
-    IndicatorKind, IndicatorState, IndicatorView, ReadingState, UnavailableReason,
-};
+use monitor_core::config::{Language, LocationSetting, Place, RefreshKind};
+use monitor_core::domain::{IndicatorKind, IndicatorState, IndicatorView, ReadingState};
+use monitor_core::i18n::{fill, helper_exit_message};
 use monitor_core::ui_ipc::{
-    AppSnapshot, AttributionLink, ConfigLoadStatus, HelperStatus, PanelTab, SaveStatus, UiCommand,
-    UiError, UiValue, WeatherView,
+    AppSnapshot, AttributionLink, HelperStatus, PanelTab, SaveStatus, UiCommand, UiError, UiValue,
+    WeatherView,
 };
 use monitor_core::weather::Freshness;
 
-pub const PREVIEW_EMPTY_TEXT: &str = "Nenhum indicador visível";
+use crate::i18n::{load_warning, t};
+
 pub const SEARCH_DEBOUNCE_MS: i64 = 500;
 pub const SEARCH_MIN_CHARS: usize = 3;
 pub const WEATHER_REFRESH_COOLDOWN_SECS: u64 = 300;
@@ -50,6 +50,7 @@ pub enum ControlKey {
     RefreshInterval(RefreshKind),
     RefreshNow,
     Theme,
+    Language,
     GpuIcon,
     CpuIcon,
     WeatherIcon,
@@ -94,12 +95,13 @@ pub enum HelperAction {
 }
 
 impl HelperAction {
-    pub fn label(self) -> Option<&'static str> {
+    pub fn label(self, language: Language) -> Option<&'static str> {
+        let s = t(language);
         match self {
             Self::None => None,
-            Self::Activate => Some("Ativar leitura da CPU"),
-            Self::Retry => Some("Tentar novamente"),
-            Self::Remove => Some("Remover auxiliar"),
+            Self::Activate => Some(s.helper_action_activate),
+            Self::Retry => Some(s.helper_action_retry),
+            Self::Remove => Some(s.helper_action_remove),
         }
     }
 
@@ -123,8 +125,8 @@ pub struct HelperCopy {
 }
 
 impl HelperCopy {
-    pub fn action_label(&self) -> Option<&'static str> {
-        self.action.label()
+    pub fn action_label(&self, language: Language) -> Option<&'static str> {
+        self.action.label(language)
     }
 }
 
@@ -138,6 +140,7 @@ pub enum WeatherStatus {
 #[derive(Debug, Clone)]
 pub struct ViewModel {
     pub active_tab: PanelTab,
+    pub language: Language,
     pub tab_override: Option<PanelTab>,
     initialized: bool,
     pub location_choice: LocationChoice,
@@ -161,6 +164,7 @@ impl ViewModel {
     pub fn new(initial_tab: Option<PanelTab>, now_ms: i64) -> Self {
         Self {
             active_tab: initial_tab.unwrap_or(PanelTab::Panel),
+            language: Language::default(),
             tab_override: initial_tab,
             initialized: false,
             location_choice: LocationChoice::Unset,
@@ -215,6 +219,8 @@ impl ViewModel {
     pub fn note_snapshot(&mut self, snapshot: &AppSnapshot, now_ms: i64) {
         let first_snapshot = !self.initialized;
         self.now_ms = now_ms;
+        self.language = snapshot.config.language;
+        let s = t(self.language);
 
         if first_snapshot {
             self.initialized = true;
@@ -230,26 +236,14 @@ impl ViewModel {
                 self.last_save_seen = Some(*at_unix_ms);
             } else if self.last_save_seen != Some(*at_unix_ms) {
                 self.last_save_seen = Some(*at_unix_ms);
-                self.show_toast("Salvo", ToastTone::Success, now_ms);
+                self.show_toast(s.toast_saved, ToastTone::Success, now_ms);
             }
         }
         self.save_error = match &snapshot.save_status {
             SaveStatus::Failed { message } => Some(message.clone()),
             _ => None,
         };
-        self.load_warning = match &snapshot.config_load_status {
-            ConfigLoadStatus::Normal => None,
-            ConfigLoadStatus::FromBackup => {
-                Some("A configuração foi recuperada do arquivo de backup.".to_string())
-            }
-            ConfigLoadStatus::DefaultsAfterCorruption { quarantined_path } => Some(format!(
-                "A configuração estava corrompida. O arquivo original foi preservado em {quarantined_path}."
-            )),
-            ConfigLoadStatus::FutureVersion => Some(
-                "A configuração é de uma versão mais nova do app. As mudanças não serão salvas."
-                    .to_string(),
-            ),
-        };
+        self.load_warning = load_warning(self.language, &snapshot.config_load_status);
 
         if self.helper.as_ref() != Some(&snapshot.helper) {
             self.helper = Some(snapshot.helper.clone());
@@ -304,7 +298,7 @@ impl ViewModel {
                         self.search.results.clear();
                         self.search.selected = None;
                         self.search.error =
-                            Some("Resposta inesperada do serviço de busca".to_string());
+                            Some(t(self.language).search_unexpected_response.to_string());
                     }
                     Err(error) => {
                         self.search.results.clear();
@@ -326,28 +320,29 @@ impl ViewModel {
                 weather_updated,
                 weather_retry_after_secs,
             }) => {
+                let s = t(self.language);
                 if let Some(secs) = weather_retry_after_secs {
                     self.refresh_cooldown_until = Some(
                         now_ms
                             .saturating_add(secs.saturating_mul(1000).min(i64::MAX as u64) as i64),
                     );
                     let message = if sensors_updated {
-                        "Sensores atualizados; clima em descanso"
+                        s.toast_sensors_weather_cooldown
                     } else {
-                        "Clima em descanso"
+                        s.toast_weather_cooldown
                     };
                     self.show_toast(message, ToastTone::Info, now_ms);
                 } else if weather_updated {
                     self.refresh_cooldown_until = Some(now_ms.saturating_add(
                         (WEATHER_REFRESH_COOLDOWN_SECS * 1000).min(i64::MAX as u64) as i64,
                     ));
-                    self.show_toast("Dados atualizados", ToastTone::Success, now_ms);
+                    self.show_toast(s.toast_data_updated, ToastTone::Success, now_ms);
                 } else {
                     self.refresh_cooldown_until = None;
                     let message = if sensors_updated {
-                        "Dados atualizados"
+                        s.toast_data_updated
                     } else {
-                        "Atualizado"
+                        s.toast_updated
                     };
                     self.show_toast(message, ToastTone::Success, now_ms);
                 }
@@ -568,6 +563,7 @@ pub fn control_key(command: &UiCommand) -> ControlKey {
         UiCommand::MoveIndicator { kind, delta } => ControlKey::MoveIndicator(*kind, *delta),
         UiCommand::SetRefresh { kind, .. } => ControlKey::RefreshInterval(*kind),
         UiCommand::SetTheme { .. } => ControlKey::Theme,
+        UiCommand::SetLanguage { .. } => ControlKey::Language,
         UiCommand::SetGpuIcon { .. } => ControlKey::GpuIcon,
         UiCommand::SetCpuIcon { .. } => ControlKey::CpuIcon,
         UiCommand::SetWeatherIcon { .. } => ControlKey::WeatherIcon,
@@ -596,13 +592,19 @@ pub fn preview_items(snapshot: &AppSnapshot) -> Vec<&IndicatorView> {
         .collect()
 }
 
-pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
+fn helper_shows_pawnio_link(status: &HelperStatus) -> bool {
+    matches!(
+        status,
+        HelperStatus::DriverMissing | HelperStatus::Error { .. } | HelperStatus::Cancelled
+    )
+}
+
+pub fn helper_copy(status: &HelperStatus, language: Language) -> HelperCopy {
+    let s = t(language);
     match status {
         HelperStatus::NotInstalled => HelperCopy {
             key: "not_installed",
-            message:
-                "O Windows não expõe a temperatura da CPU. O auxiliar usa o driver assinado PawnIO."
-                    .to_string(),
+            message: s.helper_not_installed.to_string(),
             action: HelperAction::Activate,
             busy: false,
             show_pawnio_link: false,
@@ -610,7 +612,7 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
         },
         HelperStatus::Installing => HelperCopy {
             key: "installing",
-            message: "Instalando…".to_string(),
+            message: s.helper_installing.to_string(),
             action: HelperAction::None,
             busy: true,
             show_pawnio_link: false,
@@ -618,7 +620,7 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
         },
         HelperStatus::Active { temp_c, .. } => HelperCopy {
             key: "active",
-            message: "Auxiliar de CPU em execução.".to_string(),
+            message: s.helper_active.to_string(),
             action: HelperAction::Remove,
             busy: false,
             show_pawnio_link: false,
@@ -626,7 +628,7 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
         },
         HelperStatus::Removing => HelperCopy {
             key: "removing",
-            message: "Removendo…".to_string(),
+            message: s.helper_removing.to_string(),
             action: HelperAction::None,
             busy: true,
             show_pawnio_link: false,
@@ -634,8 +636,7 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
         },
         HelperStatus::DriverMissing => HelperCopy {
             key: "driver_missing",
-            message: "O driver PawnIO não foi encontrado. Instale o PawnIO e tente novamente."
-                .to_string(),
+            message: s.helper_driver_missing.to_string(),
             action: HelperAction::Retry,
             busy: false,
             show_pawnio_link: true,
@@ -643,27 +644,32 @@ pub fn helper_copy(status: &HelperStatus) -> HelperCopy {
         },
         HelperStatus::UnsupportedCpu => HelperCopy {
             key: "unsupported_cpu",
-            message: "Este processador não é suportado pelo auxiliar de temperatura.".to_string(),
+            message: s.helper_unsupported_cpu.to_string(),
             action: HelperAction::Retry,
             busy: false,
             show_pawnio_link: false,
             temperature: None,
         },
-        HelperStatus::Error { message, .. } => HelperCopy {
-            key: "error",
-            message: if message.trim().is_empty() {
-                "Falha ao ler a temperatura da CPU.".to_string()
+        HelperStatus::Error { code, .. } => {
+            let detail = if *code == 0 {
+                monitor_core::i18n::strings(language)
+                    .helper_no_cpu_reading
+                    .to_string()
             } else {
-                format!("Falha no auxiliar de CPU: {message}")
-            },
-            action: HelperAction::Retry,
-            busy: false,
-            show_pawnio_link: true,
-            temperature: None,
-        },
+                helper_exit_message(language, *code)
+            };
+            HelperCopy {
+                key: "error",
+                message: fill(s.helper_error, &[("message", &detail)]),
+                action: HelperAction::Retry,
+                busy: false,
+                show_pawnio_link: true,
+                temperature: None,
+            }
+        }
         HelperStatus::Cancelled => HelperCopy {
             key: "cancelled",
-            message: "A instalação foi cancelada.".to_string(),
+            message: s.helper_cancelled.to_string(),
             action: HelperAction::Retry,
             busy: false,
             show_pawnio_link: true,
@@ -686,7 +692,7 @@ pub fn pawnio_link<'a>(
     links: &'a [AttributionLink],
     status: &HelperStatus,
 ) -> Option<&'a AttributionLink> {
-    if !helper_copy(status).show_pawnio_link {
+    if !helper_shows_pawnio_link(status) {
         return None;
     }
     links.iter().find(|link| is_pawnio_link(link))
@@ -705,20 +711,21 @@ pub fn weather_status(weather: &WeatherView, now_unix: i64) -> WeatherStatus {
     }
 }
 
-pub fn format_stale_age(age_secs: i64) -> String {
+pub fn format_stale_age(language: Language, age_secs: i64) -> String {
+    let s = t(language);
     let secs = age_secs.max(0);
     if secs < 60 {
-        "há menos de 1 min".to_string()
+        s.stale_less_min.to_string()
     } else if secs < 3600 {
-        format!("há {} min", secs / 60)
+        fill(s.stale_min, &[("n", &(secs / 60).to_string())])
     } else if secs < 48 * 3600 {
-        format!("há {} h", secs / 3600)
+        fill(s.stale_hour, &[("n", &(secs / 3600).to_string())])
     } else {
         let days = secs / 86400;
         if days == 1 {
-            "há 1 dia".to_string()
+            s.stale_one_day.to_string()
         } else {
-            format!("há {days} dias")
+            fill(s.stale_days, &[("n", &days.to_string())])
         }
     }
 }
@@ -759,26 +766,30 @@ pub fn place_full_label(place: &Place) -> String {
     parts.join(", ")
 }
 
-pub fn reading_value_text(state: &ReadingState) -> String {
+pub fn reading_value_text(language: Language, state: &ReadingState) -> String {
+    let s = t(language);
     match state {
         ReadingState::Ok { value_c, .. } | ReadingState::Stale { value_c, .. } => {
             monitor_core::domain::format_temp_full(*value_c)
         }
-        ReadingState::Loading => "Lendo…".to_string(),
-        ReadingState::Unavailable(_) | ReadingState::Error => "Sem leitura".to_string(),
+        ReadingState::Loading => s.reading_loading.to_string(),
+        ReadingState::Unavailable(_) | ReadingState::Error => s.reading_none.to_string(),
     }
 }
 
-pub fn reading_state_text(state: &ReadingState) -> String {
+pub fn reading_state_text(language: Language, state: &ReadingState) -> String {
+    let s = t(language);
     match state {
-        ReadingState::Loading => "Aguardando leitura".to_string(),
-        ReadingState::Ok { .. } => "Leitura atual".to_string(),
-        ReadingState::Stale { .. } => "Leitura atrasada".to_string(),
+        ReadingState::Loading => s.reading_waiting.to_string(),
+        ReadingState::Ok { .. } => s.reading_current.to_string(),
+        ReadingState::Stale { .. } => s.reading_stale.to_string(),
         ReadingState::Unavailable(reason) => match reason {
-            UnavailableReason::NoReading => "Indisponível agora".to_string(),
-            other => other.label_pt_br().to_string(),
+            monitor_core::domain::UnavailableReason::NoReading => {
+                s.reading_unavailable_now.to_string()
+            }
+            other => other.label(language).to_string(),
         },
-        ReadingState::Error => "Falha ao ler o sensor".to_string(),
+        ReadingState::Error => s.reading_failed.to_string(),
     }
 }
 
@@ -789,43 +800,52 @@ pub fn reading_value_c(state: &ReadingState) -> Option<f32> {
     }
 }
 
-pub fn weather_row_value(weather: &WeatherView) -> String {
+pub fn weather_row_value(language: Language, weather: &WeatherView) -> String {
+    let s = t(language);
     match weather.state {
-        IndicatorState::Loading => "Lendo…".to_string(),
+        IndicatorState::Loading => s.reading_loading.to_string(),
         IndicatorState::Ok | IndicatorState::Stale => weather
             .temp_c
             .map(monitor_core::domain::format_temp_full)
-            .unwrap_or_else(|| "Sem leitura".to_string()),
-        IndicatorState::Unavailable | IndicatorState::Error => "Sem leitura".to_string(),
+            .unwrap_or_else(|| s.reading_none.to_string()),
+        IndicatorState::Unavailable | IndicatorState::Error => s.reading_none.to_string(),
     }
 }
 
-pub fn weather_row_state(weather: &WeatherView) -> String {
+pub fn weather_row_state(language: Language, weather: &WeatherView) -> String {
+    let s = t(language);
     match weather.state {
-        IndicatorState::Loading => "Aguardando dados do clima".to_string(),
+        IndicatorState::Loading => s.weather_waiting_data.to_string(),
         IndicatorState::Unavailable => {
             if weather.label.trim().is_empty() {
-                "Sem leitura".to_string()
+                s.reading_none.to_string()
             } else {
                 weather.label.clone()
             }
         }
-        IndicatorState::Error => "Falha ao obter o clima".to_string(),
+        IndicatorState::Error => s.weather_fetch_failed.to_string(),
         IndicatorState::Ok => {
             if weather.label.trim().is_empty() {
-                "Atualizado".to_string()
+                s.toast_updated.to_string()
             } else {
                 weather.label.clone()
             }
         }
         IndicatorState::Stale => {
             if weather.label.trim().is_empty() {
-                "Desatualizado".to_string()
+                monitor_core::i18n::strings(language)
+                    .weather_stale_marker
+                    .to_string()
             } else {
-                format!("{} · desatualizado", weather.label)
+                fill(s.weather_stale_suffix, &[("label", &weather.label)])
             }
         }
     }
+}
+
+/// Texto exibido quando nenhum indicador está visível na prévia.
+pub fn preview_empty_text(language: Language) -> &'static str {
+    t(language).panel_preview_empty
 }
 
 #[cfg(test)]
@@ -834,8 +854,10 @@ mod tests {
     use monitor_core::config::{
         Config, CpuIconChoice, GpuIconChoice, PlaceSource, Theme, WeatherIconChoice,
     };
-    use monitor_core::domain::{IconKind, PlacementMode, WeatherIcon};
-    use monitor_core::ui_ipc::{AttributionLink, HelperStatus, ReadingsView, UiErrorCode};
+    use monitor_core::domain::{IconKind, PlacementMode, UnavailableReason, WeatherIcon};
+    use monitor_core::ui_ipc::{
+        AttributionLink, ConfigLoadStatus, HelperStatus, ReadingsView, UiErrorCode,
+    };
 
     fn place(name: &str) -> Place {
         Place {
@@ -1028,7 +1050,7 @@ mod tests {
 
         snap.save_status = SaveStatus::Saved { at_unix_ms: 1_000 };
         vm.note_snapshot(&snap, 100);
-        assert_eq!(vm.toast().unwrap().message, "Salvo");
+        assert_eq!(vm.toast().unwrap().message, "Saved");
         vm.dismiss_toast();
         assert!(vm.toast().is_none());
 
@@ -1036,10 +1058,10 @@ mod tests {
         vm.note_snapshot(&snap, 200);
         assert!(vm.toast().is_none());
 
-        // Timestamp novo gera "Salvo" de novo.
+        // Timestamp novo gera "Saved" de novo.
         snap.save_status = SaveStatus::Saved { at_unix_ms: 2_000 };
         vm.note_snapshot(&snap, 300);
-        assert_eq!(vm.toast().unwrap().message, "Salvo");
+        assert_eq!(vm.toast().unwrap().message, "Saved");
 
         // Primeiro snapshot já salvo estabelece a linha de base, sem toast.
         let mut vm = ViewModel::new(None, 0);
@@ -1138,7 +1160,7 @@ mod tests {
         assert!(!vm.is_pending(&ControlKey::RefreshNow));
         assert_eq!(
             vm.toast().unwrap().message,
-            "Sensores atualizados; clima em descanso"
+            "Sensors updated; weather cooling down"
         );
         vm.tick(t + 119_500);
         assert_eq!(vm.refresh_remaining_secs(t + 119_500), Some(1));
@@ -1158,7 +1180,7 @@ mod tests {
             t2,
         );
         assert_eq!(vm.refresh_remaining_secs(t2), Some(300));
-        assert_eq!(vm.toast().unwrap().message, "Dados atualizados");
+        assert_eq!(vm.toast().unwrap().message, "Data updated");
 
         // Sem localização: sensores atualizados, clima não; botão segue habilitado.
         let t3 = t2 + 400_000;
@@ -1175,7 +1197,7 @@ mod tests {
         assert_eq!(vm.refresh_remaining_secs(t3), None);
         assert!(vm.refresh_allowed(t3));
         assert!(vm.refresh_cooldown_until.is_none());
-        assert_eq!(vm.toast().unwrap().message, "Dados atualizados");
+        assert_eq!(vm.toast().unwrap().message, "Data updated");
     }
 
     #[test]
@@ -1229,18 +1251,19 @@ mod tests {
             bool,
             bool,
         );
+        let language = Language::English;
         let cases: Vec<HelperCase<'_>> = vec![
             (
                 HelperStatus::NotInstalled,
-                "O Windows não expõe a temperatura da CPU. O auxiliar usa o driver assinado PawnIO.",
+                "Windows does not expose CPU temperature. The helper uses the signed PawnIO driver.",
                 HelperAction::Activate,
-                Some("Ativar leitura da CPU"),
+                Some("Enable CPU reading"),
                 false,
                 false,
             ),
             (
                 HelperStatus::Installing,
-                "Instalando…",
+                "Installing…",
                 HelperAction::None,
                 None,
                 true,
@@ -1251,15 +1274,15 @@ mod tests {
                     temp_c: 52.0,
                     at_unix_ms: 10,
                 },
-                "Auxiliar de CPU em execução.",
+                "CPU helper is running.",
                 HelperAction::Remove,
-                Some("Remover auxiliar"),
+                Some("Remove helper"),
                 false,
                 false,
             ),
             (
                 HelperStatus::Removing,
-                "Removendo…",
+                "Removing…",
                 HelperAction::None,
                 None,
                 true,
@@ -1267,57 +1290,81 @@ mod tests {
             ),
             (
                 HelperStatus::DriverMissing,
-                "O driver PawnIO não foi encontrado. Instale o PawnIO e tente novamente.",
+                "The PawnIO driver was not found. Install PawnIO and try again.",
                 HelperAction::Retry,
-                Some("Tentar novamente"),
+                Some("Try again"),
                 false,
                 true,
             ),
             (
                 HelperStatus::UnsupportedCpu,
-                "Este processador não é suportado pelo auxiliar de temperatura.",
+                "This processor is not supported by the temperature helper.",
                 HelperAction::Retry,
-                Some("Tentar novamente"),
+                Some("Try again"),
                 false,
                 false,
             ),
             (
                 HelperStatus::Error {
                     code: 5,
-                    message: "falhou".to_string(),
+                    message: "failed".to_string(),
                 },
-                "Falha no auxiliar de CPU: falhou",
+                "CPU helper error: The service started but did not publish a valid CPU reading. Restart Windows and check.",
                 HelperAction::Retry,
-                Some("Tentar novamente"),
+                Some("Try again"),
                 false,
                 true,
             ),
             (
                 HelperStatus::Cancelled,
-                "A instalação foi cancelada.",
+                "Installation was cancelled.",
                 HelperAction::Retry,
-                Some("Tentar novamente"),
+                Some("Try again"),
                 false,
                 true,
             ),
         ];
         for (status, message, action, label, busy, link) in cases {
-            let copy = helper_copy(&status);
+            let copy = helper_copy(&status, language);
             assert_eq!(copy.message, message, "{status:?}");
             assert_eq!(copy.action, action, "{status:?}");
-            assert_eq!(copy.action_label(), label, "{status:?}");
+            assert_eq!(copy.action_label(language), label, "{status:?}");
             assert_eq!(copy.busy, busy, "{status:?}");
             assert_eq!(copy.show_pawnio_link, link, "{status:?}");
         }
+        let zero_code = helper_copy(
+            &HelperStatus::Error {
+                code: 0,
+                message: "Sem leitura da CPU".to_string(),
+            },
+            language,
+        );
+        assert_eq!(zero_code.message, "CPU helper error: No CPU reading");
+        let pt_br = helper_copy(
+            &HelperStatus::Error {
+                code: 0,
+                message: String::new(),
+            },
+            Language::PortugueseBrazil,
+        );
         assert_eq!(
-            helper_copy(&HelperStatus::NotInstalled).action.command(),
+            pt_br.message,
+            "Falha no auxiliar de CPU: Sem leitura da CPU"
+        );
+        assert_eq!(
+            helper_copy(&HelperStatus::NotInstalled, language)
+                .action
+                .command(),
             Some(UiCommand::ActivateCpuHelper)
         );
         assert_eq!(
-            helper_copy(&HelperStatus::Active {
-                temp_c: 50.0,
-                at_unix_ms: 1
-            })
+            helper_copy(
+                &HelperStatus::Active {
+                    temp_c: 50.0,
+                    at_unix_ms: 1
+                },
+                language
+            )
             .action
             .command(),
             Some(UiCommand::RemoveCpuHelper)
@@ -1357,7 +1404,10 @@ mod tests {
                 Some(&pawnio),
                 "{applicable:?}"
             );
-            assert!(helper_copy(&applicable).show_pawnio_link, "{applicable:?}");
+            assert!(
+                helper_copy(&applicable, Language::English).show_pawnio_link,
+                "{applicable:?}"
+            );
         }
         for not_applicable in [
             HelperStatus::NotInstalled,
@@ -1374,7 +1424,7 @@ mod tests {
                 "{not_applicable:?}"
             );
             assert!(
-                !helper_copy(&not_applicable).show_pawnio_link,
+                !helper_copy(&not_applicable, Language::English).show_pawnio_link,
                 "{not_applicable:?}"
             );
         }
@@ -1396,7 +1446,14 @@ mod tests {
         }
         snap.indicators.clear();
         assert!(preview_items(&snap).is_empty());
-        assert_eq!(PREVIEW_EMPTY_TEXT, "Nenhum indicador visível");
+        assert_eq!(
+            preview_empty_text(Language::English),
+            "No visible indicators"
+        );
+        assert_eq!(
+            preview_empty_text(Language::PortugueseBrazil),
+            "Nenhum indicador visível"
+        );
 
         let mut snap = base_snapshot();
         snap.config.indicators.order = vec![
@@ -1510,12 +1567,55 @@ mod tests {
             weather_status(&weather, 7_300),
             WeatherStatus::Stale { age_secs: 6_300 }
         );
-        assert_eq!(format_stale_age(6_300), "há 1 h");
-        assert_eq!(format_stale_age(120), "há 2 min");
-        assert_eq!(format_stale_age(30), "há menos de 1 min");
+        assert_eq!(format_stale_age(Language::English, 6_300), "1 h ago");
+        assert_eq!(format_stale_age(Language::English, 120), "2 min ago");
+        assert_eq!(
+            format_stale_age(Language::English, 30),
+            "less than 1 min ago"
+        );
+        assert_eq!(
+            format_stale_age(Language::PortugueseBrazil, 6_300),
+            "há 1 h"
+        );
+        assert_eq!(
+            format_stale_age(Language::PortugueseBrazil, 120),
+            "há 2 min"
+        );
+        assert_eq!(
+            format_stale_age(Language::PortugueseBrazil, 30),
+            "há menos de 1 min"
+        );
 
         weather.freshness = Freshness::Missing;
         weather.updated_at_unix = None;
         assert_eq!(weather_status(&weather, 7_300), WeatherStatus::Missing);
+    }
+
+    #[test]
+    fn language_switch_updates_view_model_copy_and_pending_key() {
+        let mut vm = ViewModel::new(None, 0);
+        let mut snap = base_snapshot();
+        vm.note_snapshot(&snap, 0);
+        assert_eq!(vm.language, Language::English);
+
+        snap.config.language = Language::PortugueseBrazil;
+        snap.config_load_status = ConfigLoadStatus::FromBackup;
+        snap.save_status = SaveStatus::Saved { at_unix_ms: 123 };
+        vm.note_snapshot(&snap, 10);
+        assert_eq!(vm.language, Language::PortugueseBrazil);
+        assert_eq!(
+            vm.load_warning.as_deref(),
+            Some("A configuração foi recuperada do arquivo de backup.")
+        );
+        assert_eq!(vm.toast().unwrap().message, "Salvo");
+
+        let command = UiCommand::SetLanguage {
+            language: Language::English,
+        };
+        assert_eq!(control_key(&command), ControlKey::Language);
+        vm.note_command_sent(1, command, 20);
+        assert!(vm.is_pending(&ControlKey::Language));
+        vm.note_command_result(1, Ok(UiValue::None), 30);
+        assert!(!vm.is_pending(&ControlKey::Language));
     }
 }

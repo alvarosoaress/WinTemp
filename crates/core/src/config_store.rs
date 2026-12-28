@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::{CURRENT_SCHEMA, Config, ConfigError};
+use crate::i18n::{Language, fill, strings};
 
 const CONFIG_FILE: &str = "config.json";
 const TMP_FILE: &str = "config.json.tmp";
@@ -82,6 +83,35 @@ impl fmt::Display for StoreError {
                 path.display()
             ),
             Self::Serialize(err) => write!(f, "não foi possível serializar a configuração: {err}"),
+        }
+    }
+}
+
+impl StoreError {
+    /// Mensagem no idioma da interface, preservando o erro de origem.
+    pub fn localized(&self, language: Language) -> String {
+        let t = strings(language);
+        match self {
+            Self::Io(err) => fill(t.store_io, &[("error", &err.to_string())]),
+            Self::InvalidConfig(err) => fill(
+                t.store_invalid_config,
+                &[("error", &err.localized(language))],
+            ),
+            Self::FutureVersion { found, supported } => fill(
+                t.store_future_version,
+                &[
+                    ("found", &found.to_string()),
+                    ("supported", &supported.to_string()),
+                ],
+            ),
+            Self::QuarantineFailed { path, source } => fill(
+                t.store_quarantine_failed,
+                &[
+                    ("path", &path.display().to_string()),
+                    ("source", &source.to_string()),
+                ],
+            ),
+            Self::Serialize(err) => fill(t.store_serialize, &[("error", &err.to_string())]),
         }
     }
 }

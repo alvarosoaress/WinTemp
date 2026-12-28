@@ -8,6 +8,9 @@ use gpui::{
     px, svg,
 };
 
+use monitor_core::config::Language;
+
+use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{FONT_FAMILY, FONT_SIZE_TITLEBAR};
 
@@ -17,6 +20,7 @@ pub const TITLEBAR_HEIGHT: f32 = 40.0;
 /// nativa (`WindowControlArea::Drag`); o botão Fechar fica fora dela com hitbox próprio.
 pub fn titlebar(
     palette: &Palette,
+    language: Language,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let on_close = Rc::new(on_close);
@@ -70,7 +74,7 @@ pub fn titlebar(
                 .id("titlebar-close")
                 .accessibility_id("titlebar-close")
                 .role(Role::Button)
-                .aria_label("Fechar")
+                .aria_label(t(language).close_aria)
                 .window_control_area(WindowControlArea::Close)
                 .mr(px(6.0))
                 .w(px(44.0))

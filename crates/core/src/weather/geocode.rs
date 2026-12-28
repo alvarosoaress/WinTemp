@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::{WeatherError, check_success, transport_error};
 use crate::config::{Place, PlaceSource};
+use crate::i18n::{Language, strings};
 use crate::net::HttpClient;
 
 /// Endpoint de busca da Open-Meteo Geocoding.
@@ -30,10 +31,11 @@ pub(crate) fn encode_query(query: &str) -> String {
     encoded
 }
 
-fn search_url(trimmed_query: &str) -> String {
+fn search_url(trimmed_query: &str, language: Language) -> String {
     format!(
-        "{GEOCODING_ENDPOINT}?name={}&count={GEOCODING_MAX_RESULTS}&language=pt&format=json",
-        encode_query(trimmed_query)
+        "{GEOCODING_ENDPOINT}?name={}&count={GEOCODING_MAX_RESULTS}&language={}&format=json",
+        encode_query(trimmed_query),
+        language.geocode_code()
     )
 }
 
@@ -60,15 +62,19 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.trim().is_empty())
 }
 
-/// Busca lugares pelo nome. Devolve no máximo 5; zero resultados vira `Ok(vec![])`.
-pub(crate) fn search(client: &dyn HttpClient, query: &str) -> Result<Vec<Place>, WeatherError> {
+/// Busca lugares pelo nome no idioma escolhido. Devolve no máximo 5; zero resultados vira `Ok(vec![])`.
+pub(crate) fn search(
+    client: &dyn HttpClient,
+    query: &str,
+    language: Language,
+) -> Result<Vec<Place>, WeatherError> {
     let trimmed = query.trim();
     if trimmed.chars().count() < MIN_QUERY_CHARS {
         return Err(WeatherError::InvalidInput(
-            "a busca precisa de pelo menos 3 caracteres".into(),
+            strings(language).error_search_min_chars.to_string(),
         ));
     }
-    let url = search_url(trimmed);
+    let url = search_url(trimmed, language);
     let response = client
         .get(&url, &[("Accept", "application/json")])
         .map_err(transport_error)?;
@@ -112,7 +118,7 @@ mod tests {
     use crate::config::PlaceSource;
 
     #[test]
-    fn geocoding_uses_pt_br_and_limits_to_five() {
+    fn geocoding_uses_selected_language_and_limits_to_five() {
         let client = FakeClient::new(|url| {
             if url.starts_with("https://geocoding-api.open-meteo.com/v1/search?") {
                 Ok(json_response(fixture("geocode.json")))
@@ -122,7 +128,9 @@ mod tests {
         });
         let temp = TempDir::new("geocode-engine");
         let engine = WeatherEngine::new(client.clone(), temp.path("weather-cache.json"));
-        let places = engine.search_places("São Paulo").unwrap();
+        let places = engine
+            .search_places("São Paulo", Language::PortugueseBrazil)
+            .unwrap();
         assert_eq!(places.len(), 3);
         let first = &places[0];
         assert_eq!(first.name, "São Paulo");
@@ -157,10 +165,23 @@ mod tests {
             .collect();
         let body = format!("{{\"results\":[{}]}}", many.join(","));
         let limited_client = FakeClient::new(move |_| Ok(json_response(&body)));
-        let limited = search(limited_client.as_ref(), "cidade").unwrap();
+        let limited = search(
+            limited_client.as_ref(),
+            "cidade",
+            Language::PortugueseBrazil,
+        )
+        .unwrap();
         assert_eq!(limited.len(), 5);
         assert_eq!(limited[0].name, "Cidade 0");
         assert_eq!(limited[4].name, "Cidade 4");
+
+        let english_client = FakeClient::new(|_| Ok(json_response(r#"{"results":[]}"#)));
+        let _ = search(english_client.as_ref(), "London", Language::English).unwrap();
+        assert!(
+            english_client.urls()[0].contains("language=en"),
+            "{}",
+            english_client.urls()[0]
+        );
     }
 
     #[test]
@@ -171,7 +192,7 @@ mod tests {
             r#"{"results":null}"#,
         ] {
             let client = FakeClient::new(move |_| Ok(json_response(body)));
-            let places = search(client.as_ref(), "xyz").unwrap();
+            let places = search(client.as_ref(), "xyz", Language::English).unwrap();
             assert!(places.is_empty(), "{body}: {places:?}");
         }
     }
@@ -180,7 +201,7 @@ mod tests {
     fn geocoding_rejects_short_query_without_http() {
         let client = FakeClient::new(|url| panic!("não deveria chamar HTTP: {url}"));
         for query in ["", "   ", "a", "ab", "  ab  ", "á"] {
-            let err = search(client.as_ref(), query).unwrap_err();
+            let err = search(client.as_ref(), query, Language::English).unwrap_err();
             assert!(
                 matches!(err, WeatherError::InvalidInput(_)),
                 "{query:?} -> {err:?}"
@@ -189,7 +210,11 @@ mod tests {
         assert_eq!(client.call_count(), 0);
 
         let ok_client = FakeClient::new(|_| Ok(json_response(r#"{"results":[]}"#)));
-        assert!(search(ok_client.as_ref(), "  São  ").unwrap().is_empty());
+        assert!(
+            search(ok_client.as_ref(), "  São  ", Language::English)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(ok_client.call_count(), 1);
         assert!(
             ok_client.urls()[0].contains("name=S%C3%A3o&"),
@@ -202,12 +227,12 @@ mod tests {
     fn geocoding_maps_errors_and_rejects_hostile_json() {
         let network = FakeClient::new(|_| Err(crate::net::HttpError::Network("offline".into())));
         assert!(matches!(
-            search(network.as_ref(), "cidade"),
+            search(network.as_ref(), "cidade", Language::English),
             Err(WeatherError::Network(_))
         ));
 
         let rate = FakeClient::new(|_| Ok(response(429, &[("Retry-After", "11")], "")));
-        let err = search(rate.as_ref(), "cidade").unwrap_err();
+        let err = search(rate.as_ref(), "cidade", Language::English).unwrap_err();
         assert_eq!(
             err,
             WeatherError::RateLimited {
@@ -217,7 +242,7 @@ mod tests {
 
         let server = FakeClient::new(|_| Ok(response(500, &[], "erro")));
         assert_eq!(
-            search(server.as_ref(), "cidade").unwrap_err(),
+            search(server.as_ref(), "cidade", Language::English).unwrap_err(),
             WeatherError::Http {
                 status: 500,
                 retry_after_secs: None
@@ -226,13 +251,13 @@ mod tests {
 
         let garbage = FakeClient::new(|_| Ok(json_response("<html>captive portal</html>")));
         assert!(matches!(
-            search(garbage.as_ref(), "cidade"),
+            search(garbage.as_ref(), "cidade", Language::English),
             Err(WeatherError::InvalidResponse(_))
         ));
 
         let truncated = FakeClient::new(|_| Ok(json_response(r#"{"results":[{"name":"São"#)));
         assert!(matches!(
-            search(truncated.as_ref(), "cidade"),
+            search(truncated.as_ref(), "cidade", Language::English),
             Err(WeatherError::InvalidResponse(_))
         ));
     }

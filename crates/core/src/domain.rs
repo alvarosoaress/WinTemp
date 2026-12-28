@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
+
 /// Texto exibido quando não há leitura válida (traço em dash, U+2014).
 pub const UNAVAILABLE_TEXT: &str = "—";
 
@@ -42,16 +44,31 @@ pub enum UnavailableReason {
 }
 
 impl UnavailableReason {
-    /// Rótulo curto em pt-BR para exibir ao lado de `—`.
-    pub fn label_pt_br(self) -> &'static str {
-        match self {
-            Self::NeedsSetup => "Auxiliar não instalado",
-            Self::DriverMissing => "Driver ausente",
-            Self::UnsupportedHardware => "Hardware não suportado",
-            Self::NoReading => "Sem leitura",
-            Self::NeedsLocation => "Localização não definida",
-            Self::Offline => "Sem conexão",
+    /// Rótulo curto para exibir ao lado de `—`.
+    pub fn label(self, language: Language) -> &'static str {
+        match language {
+            Language::English => match self {
+                Self::NeedsSetup => "Helper not installed",
+                Self::DriverMissing => "Driver missing",
+                Self::UnsupportedHardware => "Unsupported hardware",
+                Self::NoReading => "No reading",
+                Self::NeedsLocation => "Location not set",
+                Self::Offline => "No connection",
+            },
+            Language::PortugueseBrazil => match self {
+                Self::NeedsSetup => "Auxiliar não instalado",
+                Self::DriverMissing => "Driver ausente",
+                Self::UnsupportedHardware => "Hardware não suportado",
+                Self::NoReading => "Sem leitura",
+                Self::NeedsLocation => "Localização não definida",
+                Self::Offline => "Sem conexão",
+            },
         }
+    }
+
+    /// Rótulo curto em pt-BR (compatibilidade e testes).
+    pub fn label_pt_br(self) -> &'static str {
+        self.label(Language::PortugueseBrazil)
     }
 }
 
@@ -183,40 +200,79 @@ pub enum WeatherCondition {
 }
 
 impl WeatherCondition {
-    /// Rótulo em pt-BR exibido no painel e na dica da faixa.
-    pub fn label_pt_br(self) -> &'static str {
-        match self {
-            Self::ClearDay | Self::ClearNight => "Céu limpo",
-            Self::MainlyClearDay | Self::MainlyClearNight => "Predominantemente limpo",
-            Self::PartlyCloudyDay | Self::PartlyCloudyNight => "Parcialmente nublado",
-            Self::Overcast => "Encoberto",
-            Self::Fog => "Neblina",
-            Self::RimeFog => "Neblina com geada",
-            Self::LightDrizzle => "Garoa fraca",
-            Self::ModerateDrizzle => "Garoa moderada",
-            Self::DenseDrizzle => "Garoa intensa",
-            Self::LightFreezingDrizzle => "Garoa congelante fraca",
-            Self::DenseFreezingDrizzle => "Garoa congelante intensa",
-            Self::SlightRain => "Chuva fraca",
-            Self::ModerateRain => "Chuva moderada",
-            Self::HeavyRain => "Chuva forte",
-            Self::LightFreezingRain => "Chuva congelante fraca",
-            Self::HeavyFreezingRain => "Chuva congelante forte",
-            Self::SlightSnow => "Neve fraca",
-            Self::ModerateSnow => "Neve moderada",
-            Self::HeavySnow => "Neve forte",
-            Self::SnowGrains => "Grãos de neve",
-            Self::SlightRainShowers => "Pancadas de chuva fracas",
-            Self::ModerateRainShowers => "Pancadas de chuva moderadas",
-            Self::ViolentRainShowers => "Pancadas de chuva fortes",
-            Self::SlightSnowShowers => "Pancadas de neve fracas",
-            Self::HeavySnowShowers => "Pancadas de neve fortes",
-            Self::Thunderstorm => "Tempestade",
-            Self::ThunderstormWithHail => "Tempestade com granizo",
-            Self::HeavyThunderstorm => "Tempestade forte",
-            Self::HeavyThunderstormWithHail => "Tempestade forte com granizo",
-            Self::Unknown => "Condição não identificada",
+    /// Rótulo exibido no painel e na dica da faixa.
+    pub fn label(self, language: Language) -> &'static str {
+        match language {
+            Language::English => match self {
+                Self::ClearDay | Self::ClearNight => "Clear sky",
+                Self::MainlyClearDay | Self::MainlyClearNight => "Mainly clear",
+                Self::PartlyCloudyDay | Self::PartlyCloudyNight => "Partly cloudy",
+                Self::Overcast => "Overcast",
+                Self::Fog => "Fog",
+                Self::RimeFog => "Freezing fog",
+                Self::LightDrizzle => "Light drizzle",
+                Self::ModerateDrizzle => "Moderate drizzle",
+                Self::DenseDrizzle => "Heavy drizzle",
+                Self::LightFreezingDrizzle => "Light freezing drizzle",
+                Self::DenseFreezingDrizzle => "Heavy freezing drizzle",
+                Self::SlightRain => "Light rain",
+                Self::ModerateRain => "Moderate rain",
+                Self::HeavyRain => "Heavy rain",
+                Self::LightFreezingRain => "Light freezing rain",
+                Self::HeavyFreezingRain => "Heavy freezing rain",
+                Self::SlightSnow => "Light snow",
+                Self::ModerateSnow => "Moderate snow",
+                Self::HeavySnow => "Heavy snow",
+                Self::SnowGrains => "Snow grains",
+                Self::SlightRainShowers => "Light rain showers",
+                Self::ModerateRainShowers => "Moderate rain showers",
+                Self::ViolentRainShowers => "Violent rain showers",
+                Self::SlightSnowShowers => "Light snow showers",
+                Self::HeavySnowShowers => "Heavy snow showers",
+                Self::Thunderstorm => "Thunderstorm",
+                Self::ThunderstormWithHail => "Thunderstorm with hail",
+                Self::HeavyThunderstorm => "Severe thunderstorm",
+                Self::HeavyThunderstormWithHail => "Severe thunderstorm with hail",
+                Self::Unknown => "Unknown condition",
+            },
+            Language::PortugueseBrazil => match self {
+                Self::ClearDay | Self::ClearNight => "Céu limpo",
+                Self::MainlyClearDay | Self::MainlyClearNight => "Predominantemente limpo",
+                Self::PartlyCloudyDay | Self::PartlyCloudyNight => "Parcialmente nublado",
+                Self::Overcast => "Encoberto",
+                Self::Fog => "Neblina",
+                Self::RimeFog => "Neblina com geada",
+                Self::LightDrizzle => "Garoa fraca",
+                Self::ModerateDrizzle => "Garoa moderada",
+                Self::DenseDrizzle => "Garoa intensa",
+                Self::LightFreezingDrizzle => "Garoa congelante fraca",
+                Self::DenseFreezingDrizzle => "Garoa congelante intensa",
+                Self::SlightRain => "Chuva fraca",
+                Self::ModerateRain => "Chuva moderada",
+                Self::HeavyRain => "Chuva forte",
+                Self::LightFreezingRain => "Chuva congelante fraca",
+                Self::HeavyFreezingRain => "Chuva congelante forte",
+                Self::SlightSnow => "Neve fraca",
+                Self::ModerateSnow => "Neve moderada",
+                Self::HeavySnow => "Neve forte",
+                Self::SnowGrains => "Grãos de neve",
+                Self::SlightRainShowers => "Pancadas de chuva fracas",
+                Self::ModerateRainShowers => "Pancadas de chuva moderadas",
+                Self::ViolentRainShowers => "Pancadas de chuva fortes",
+                Self::SlightSnowShowers => "Pancadas de neve fracas",
+                Self::HeavySnowShowers => "Pancadas de neve fortes",
+                Self::Thunderstorm => "Tempestade",
+                Self::ThunderstormWithHail => "Tempestade com granizo",
+                Self::HeavyThunderstorm => "Tempestade forte",
+                Self::HeavyThunderstormWithHail => "Tempestade forte com granizo",
+                Self::Unknown => "Condição não identificada",
+            },
         }
+    }
+
+    /// Rótulo em pt-BR (compatibilidade e testes).
+    pub fn label_pt_br(self) -> &'static str {
+        self.label(Language::PortugueseBrazil)
     }
 
     /// Ícone correspondente à condição, já considerando dia ou noite.
@@ -369,6 +425,34 @@ fn rounded_temp(value_c: f32) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_follow_language_with_english_as_default() {
+        assert_eq!(
+            UnavailableReason::NeedsSetup.label(Language::English),
+            "Helper not installed"
+        );
+        assert_eq!(
+            UnavailableReason::NeedsSetup.label(Language::PortugueseBrazil),
+            "Auxiliar não instalado"
+        );
+        assert_eq!(
+            WmoCode::classify(0, true).label(Language::English),
+            "Clear sky"
+        );
+        assert_eq!(
+            WmoCode::classify(0, true).label(Language::PortugueseBrazil),
+            "Céu limpo"
+        );
+        assert_eq!(
+            WmoCode::classify(96, true).label(Language::English),
+            "Thunderstorm with hail"
+        );
+        assert_eq!(
+            WmoCode::classify(1234, true).label(Language::English),
+            "Unknown condition"
+        );
+    }
 
     #[test]
     fn formats_temperatures_for_strip_and_for_panel() {

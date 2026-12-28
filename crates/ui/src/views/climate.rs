@@ -4,9 +4,11 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, Role, Window, div, px, svg};
 use monitor_core::config::{IconConfig, LocationSetting, PlaceSource};
 use monitor_core::domain::{IndicatorKind, IndicatorState, WeatherIcon, format_temp_full};
+use monitor_core::i18n::fill;
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
 use crate::assets::icon_kind_path;
+use crate::i18n::t;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
@@ -62,27 +64,30 @@ fn weather_card(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let language = snapshot.config.language;
+    let s = t(language);
     let weather = &snapshot.weather;
     let now_unix = app.now_ms() / 1000;
     let heading = match &weather.place {
-        Some(place) => format!("Agora em {}", place_title(place)),
-        None => "Agora".to_string(),
+        Some(place) => fill(s.climate_now_in, &[("place", &place_title(place))]),
+        None => s.climate_now.to_string(),
     };
     let condition = if !weather.label.trim().is_empty() {
         weather.label.clone()
     } else if !weather.description.trim().is_empty() {
         weather.description.clone()
     } else {
-        "Sem dados do clima".to_string()
+        s.climate_no_data.to_string()
     };
     let status = match weather_status(weather, now_unix) {
-        WeatherStatus::UpdatedAt(ts) => format!("Atualizado às {}", local_hhmm(ts)),
-        WeatherStatus::Stale { age_secs } => {
-            format!("Desatualizado {}", format_stale_age(age_secs))
-        }
+        WeatherStatus::UpdatedAt(ts) => fill(s.climate_updated_at, &[("time", &local_hhmm(ts))]),
+        WeatherStatus::Stale { age_secs } => fill(
+            s.climate_stale,
+            &[("age", &format_stale_age(language, age_secs))],
+        ),
         WeatherStatus::Missing => match weather.state {
-            IndicatorState::Loading => "Lendo…".to_string(),
-            _ => "Sem leitura".to_string(),
+            IndicatorState::Loading => s.reading_loading.to_string(),
+            _ => s.reading_none.to_string(),
         },
     };
     let available = matches!(weather.state, IndicatorState::Ok | IndicatorState::Stale);
@@ -164,8 +169,8 @@ fn weather_card(
         let pending = app.view.is_pending(&ControlKey::RefreshNow);
         let disabled = remaining.is_some() || pending;
         let label = match remaining {
-            Some(secs) => format!("Tentar novamente em {}", format_countdown(secs)),
-            None => "Tentar novamente".to_string(),
+            Some(secs) => fill(s.climate_retry_in, &[("time", &format_countdown(secs))]),
+            None => s.climate_retry.to_string(),
         };
         let focus = app.handle("weather-retry", cx);
         let retry = button(
@@ -199,6 +204,7 @@ fn location_segmented(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let s = t(app.view.language);
     let choice = app.view.location_choice;
     let ip_selected = choice == LocationChoice::Ip;
     let manual_selected = choice == LocationChoice::Manual;
@@ -208,7 +214,7 @@ fn location_segmented(
 
     let ip = segmented_option(
         "location-ip",
-        "Detectar por IP",
+        s.climate_detect_ip,
         ip_selected,
         palette,
         Some(&ip_focus),
@@ -240,7 +246,7 @@ fn location_segmented(
 
     let manual = segmented_option(
         "location-manual",
-        "Escolher cidade",
+        s.climate_choose_city,
         manual_selected,
         palette,
         Some(&manual_focus),
@@ -276,7 +282,7 @@ fn location_segmented(
         .child(segmented_group(
             "seg-location",
             palette,
-            "Localização",
+            s.climate_location_group,
             [ip, manual],
         ))
         .into_any_element()
@@ -289,12 +295,13 @@ fn ip_panel(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let s = t(snapshot.config.language);
     let pending = app.view.is_pending(&ControlKey::IpLocation);
     let focus = app.handle("detect-ip", cx);
     let detect = button(
         "detect-ip",
-        "Detectar",
-        "Detectar cidade pelo IP",
+        s.climate_detect,
+        s.climate_detect_aria,
         ButtonVariant::Primary,
         ButtonSize::Large,
         palette,
@@ -304,7 +311,7 @@ fn ip_panel(
     );
     let detect = app.wire_command(detect, pending, UiCommand::UseIpLocation, cx);
 
-    let consent = "A detecção usa seu IP para estimar a cidade. O provedor vê seu IP; a localização é aproximada.";
+    let consent = s.climate_ip_consent;
     let mut panel = div()
         .id("ip-consent")
         .role(Role::Group)
@@ -332,7 +339,7 @@ fn ip_panel(
         && place.source != PlaceSource::Manual
     {
         panel = panel.child(secondary(
-            format!("Localização aproximada: {}", place_title(place)),
+            fill(s.climate_approx_location, &[("place", &place_title(place))]),
             palette,
         ));
     }
@@ -346,6 +353,7 @@ fn search_results(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> Option<AnyElement> {
+    let s = t(app.view.language);
     let search = &app.view.search;
     let trimmed = search.text.trim();
     if trimmed.is_empty() {
@@ -353,15 +361,15 @@ fn search_results(
     }
     if trimmed.chars().count() < 3 {
         return Some(
-            secondary("Digite pelo menos 3 caracteres.", palette)
+            secondary(s.climate_search_min_chars, palette)
                 .id("search-hint")
                 .role(Role::Label)
-                .aria_label("Digite pelo menos 3 caracteres.")
+                .aria_label(s.climate_search_min_chars)
                 .into_any_element(),
         );
     }
     if let Some(error) = &search.error {
-        let message = format!("Não foi possível buscar cidades: {error}");
+        let message = fill(s.climate_search_error, &[("error", error)]);
         return Some(
             div()
                 .id("search-error")
@@ -380,7 +388,7 @@ fn search_results(
             div()
                 .id("search-status")
                 .role(Role::Status)
-                .aria_label("Buscando cidades…")
+                .aria_label(s.climate_searching_aria)
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -391,17 +399,17 @@ fn search_results(
                         .size(px(14.0))
                         .text_color(palette.text_secondary),
                 )
-                .child(secondary("Buscando…", palette))
+                .child(secondary(s.climate_searching, palette))
                 .into_any_element(),
         );
     }
     if search.results.is_empty() {
         if search.has_searched {
             return Some(
-                secondary("Nenhuma cidade encontrada.", palette)
+                secondary(s.climate_no_cities, palette)
                     .id("search-status")
                     .role(Role::Status)
-                    .aria_label("Nenhuma cidade encontrada.")
+                    .aria_label(s.climate_no_cities)
                     .into_any_element(),
             );
         }
@@ -423,12 +431,19 @@ fn search_results(
         let selected = selected_index == Some(index);
         let focused = focus.is_focused(window);
         let full_label = place_full_label(&place);
-        let aria = format!("Escolher {full_label}");
-        let aria_desc = format!(
-            "Opção {} de {}{}",
-            index + 1,
-            result_count,
-            if selected { ", selecionada" } else { "" }
+        let aria = fill(s.climate_choose_place, &[("place", &full_label)]);
+        let selected_suffix = if selected {
+            s.climate_option_selected
+        } else {
+            ""
+        };
+        let aria_desc = fill(
+            s.climate_option_desc,
+            &[
+                ("index", &(index + 1).to_string()),
+                ("count", &result_count.to_string()),
+                ("selected", selected_suffix),
+            ],
         );
         let ring = if focused && !pending_selection {
             palette.focus
@@ -520,8 +535,10 @@ fn search_results(
         rows.push(row.into_any_element());
     }
 
-    let list_label =
-        format!("{result_count} resultado(s). Use as setas para escolher e Enter para confirmar.");
+    let list_label = fill(
+        s.climate_results_a11y,
+        &[("count", &result_count.to_string())],
+    );
     Some(
         div()
             .id("search-results")
@@ -542,6 +559,7 @@ fn manual_panel(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let s = t(app.view.language);
     let input = app.search_input.clone();
     let mut panel = div()
         .w_full()
@@ -555,14 +573,14 @@ fn manual_panel(
                 .font_weight(FontWeight::MEDIUM)
                 .line_height(px(20.0))
                 .text_color(palette.text)
-                .child("Cidade"),
+                .child(s.climate_city),
         )
         .child(input);
 
     if let Some(results) = search_results(app, window, palette, cx) {
         panel = panel.child(results);
     } else if app.view.search.text.trim().is_empty() {
-        panel = panel.child(secondary("Digite o nome da cidade para buscar.", palette));
+        panel = panel.child(secondary(s.climate_city_hint, palette));
     }
     panel.into_any_element()
 }
@@ -577,12 +595,13 @@ fn clear_location_section(
     if !app.view.has_configured_location() {
         return None;
     }
+    let s = t(app.view.language);
     let pending = app.view.is_pending(&ControlKey::ClearLocation);
     let focus = app.handle("clear-location", cx);
     let trigger = button(
         "clear-location",
-        "Limpar localização",
-        "Limpar localização",
+        s.climate_clear_location,
+        s.climate_clear_location,
         ButtonVariant::GhostDanger,
         ButtonSize::Normal,
         palette,
@@ -609,8 +628,8 @@ fn clear_location_section(
         let cancel_focus = app.handle("cancel-clear-location", cx);
         let confirm = button(
             "confirm-clear-location",
-            "Limpar",
-            "Confirmar limpeza da localização",
+            s.climate_clear,
+            s.climate_confirm_clear_aria,
             ButtonVariant::Danger,
             ButtonSize::Large,
             palette,
@@ -621,8 +640,8 @@ fn clear_location_section(
         let confirm = app.wire_action(confirm, pending, |this, cx| this.confirm_pending(cx), cx);
         let cancel = button(
             "cancel-clear-location",
-            "Cancelar",
-            "Cancelar limpeza da localização",
+            s.climate_cancel,
+            s.climate_cancel_clear_aria,
             ButtonVariant::Secondary,
             ButtonSize::Large,
             palette,
@@ -633,9 +652,9 @@ fn clear_location_section(
         let cancel = app.wire_action(cancel, false, |this, cx| this.cancel_confirmation(cx), cx);
         let has_place = snapshot.weather.place.is_some();
         let message = if has_place {
-            "Limpar a localização atual? O clima deixa de ser atualizado até você escolher outra cidade."
+            s.climate_clear_confirm_place
         } else {
-            "Limpar a localização?"
+            s.climate_clear_confirm
         };
         section = section.child(
             div()
@@ -726,6 +745,7 @@ pub(crate) fn render(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let s = t(snapshot.config.language);
     let weather = weather_card(app, snapshot, window, palette, cx);
     let segmented = location_segmented(app, window, palette, cx);
     let choice = app.view.location_choice;
@@ -733,10 +753,7 @@ pub(crate) fn render(
     let mut location_card = card(palette).gap(px(12.0)).child(segmented);
     match choice {
         LocationChoice::Unset => {
-            location_card = location_card.child(secondary(
-                "Escolha como o clima deve descobrir sua cidade.",
-                palette,
-            ));
+            location_card = location_card.child(secondary(s.climate_choose_method, palette));
         }
         LocationChoice::Ip => {
             location_card = location_card.child(ip_panel(app, snapshot, window, palette, cx));
@@ -753,7 +770,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Localização", palette))
+            .child(section_title(s.climate_location_section, palette))
             .child(location_card)
             .into_any_element(),
     ];

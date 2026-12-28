@@ -11,11 +11,12 @@ use gpui::{
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, px,
     size,
 };
-use monitor_core::config::{LocationSetting, Theme, TrayMode};
+use monitor_core::config::{Language, LocationSetting, Theme, TrayMode};
 use monitor_core::domain::PlacementMode;
 use monitor_core::ui_ipc::{AppSnapshot, PanelTab, UiCommand};
 
 use crate::assets::Assets;
+use crate::i18n::t;
 use crate::pipe_client::{ClientEvent, PanelClient};
 use crate::theme::{Palette, high_contrast_active};
 use crate::view_model::{ControlKey, LocationChoice, ViewModel, control_key};
@@ -96,7 +97,10 @@ impl PanelApp {
         let appearance = window.appearance();
         let palette = Palette::resolve(Theme::System, appearance, high_contrast);
         let root_focus = cx.focus_handle();
-        let search_input = cx.new(|cx| TextInput::new("Buscar cidade...", "Cidade", &palette, cx));
+        let default_language = Language::default();
+        let s = t(default_language);
+        let search_input =
+            cx.new(|cx| TextInput::new(s.search_placeholder, s.search_field_label, &palette, cx));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe(
@@ -445,6 +449,8 @@ impl PanelApp {
     ) {
         let now = unix_now_ms();
         let new_location = snapshot.config.weather.location.clone();
+        let old_language = self.snapshot.as_ref().map(|old| old.config.language);
+        let language_changed = old_language != Some(snapshot.config.language);
         let location_changed =
             self.last_location.is_some() && self.last_location.as_ref() != Some(&new_location);
         self.view.note_snapshot(&snapshot, now);
@@ -453,6 +459,14 @@ impl PanelApp {
             self.view.reset_search();
             self.search_input
                 .update(cx, |input, cx| input.reset(window, cx));
+        }
+        if language_changed {
+            let s = t(snapshot.config.language);
+            let placeholder = s.search_placeholder;
+            let aria_label = s.search_field_label;
+            self.search_input.update(cx, |input, cx| {
+                input.update_copy(placeholder, aria_label, cx);
+            });
         }
         self.last_location = Some(new_location);
         self.snapshot = Some(snapshot);
@@ -505,18 +519,15 @@ impl PanelApp {
 
     fn banner_elements(&self, snapshot: &AppSnapshot) -> Vec<AnyElement> {
         let palette = &self.palette;
+        let s = t(snapshot.config.language);
         let mut banners: Vec<AnyElement> = Vec::new();
 
         if snapshot.placement_mode == PlacementMode::Hidden
             && snapshot.config.tray.mode == TrayMode::TaskbarPreferred
         {
             banners.push(
-                views::info_banner(
-                    "banner-placement",
-                    "Modo alternativo: ícones da bandeja",
-                    palette,
-                )
-                .into_any_element(),
+                views::info_banner("banner-placement", s.banner_fallback, palette)
+                    .into_any_element(),
             );
         }
         if let Some(warning) = &self.view.load_warning {
@@ -528,7 +539,7 @@ impl PanelApp {
             banners.push(
                 views::error_banner(
                     "banner-save",
-                    format!("Não foi possível salvar a configuração: {message}"),
+                    format!("{}{}", s.save_error_prefix, message),
                     palette,
                 )
                 .into_any_element(),
@@ -550,7 +561,12 @@ impl PanelApp {
         banners
     }
 
-    fn render_tabs(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_tabs(
+        &mut self,
+        language: Language,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
         let tabs_order = [PanelTab::Panel, PanelTab::Climate, PanelTab::System];
         let tab_focus: Vec<FocusHandle> = tabs_order
@@ -562,8 +578,14 @@ impl PanelApp {
         for (index, tab) in tabs_order.iter().copied().enumerate() {
             let focus = tab_focus[index].clone();
             let selected = self.active_tab == tab;
-            let button =
-                tabs::tab_button(tab, selected, &palette, &focus, focus.is_focused(window));
+            let button = tabs::tab_button(
+                tab,
+                language,
+                selected,
+                &palette,
+                &focus,
+                focus.is_focused(window),
+            );
             let button = button.on_click(cx.listener(move |this, _event, _window, cx| {
                 this.select_tab(tab, cx);
             }));
@@ -593,7 +615,7 @@ impl PanelApp {
         div()
             .id("tab-bar")
             .role(Role::TabList)
-            .aria_label("Seções")
+            .aria_label(t(language).tab_bar_aria)
             .flex()
             .flex_row()
             .items_center()
@@ -667,8 +689,12 @@ impl Render for PanelApp {
         let palette = self.palette;
         let snapshot = self.snapshot.clone();
         let active_tab = self.active_tab;
+        let language = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.config.language)
+            .unwrap_or_default();
 
-        let tabs_bar = self.render_tabs(window, cx);
+        let tabs_bar = self.render_tabs(language, window, cx);
 
         let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
         if let Some(snapshot) = snapshot.as_ref() {
@@ -695,7 +721,7 @@ impl Render for PanelApp {
                     .id("tab-content")
                     .accessibility_id("tab-content")
                     .role(Role::TabPanel)
-                    .aria_label(tab_label(active_tab))
+                    .aria_label(tab_label(active_tab, language))
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -722,7 +748,7 @@ impl Render for PanelApp {
                     .font_family(FONT_FAMILY)
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
-                    .child("Conectando…"),
+                    .child(t(language).connecting),
             );
         }
 
@@ -747,7 +773,7 @@ impl Render for PanelApp {
             .on_action(cx.listener(Self::on_shortcut_climate))
             .on_action(cx.listener(Self::on_shortcut_system))
             .on_key_down(cx.listener(Self::on_root_key_down))
-            .child(titlebar::titlebar(&palette, |window, _cx| {
+            .child(titlebar::titlebar(&palette, language, |window, _cx| {
                 window.remove_window();
             }))
             .child(tabs_bar)

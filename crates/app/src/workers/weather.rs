@@ -12,7 +12,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use monitor_core::config::{LocationSetting, Place, PlaceSource, RefreshConfig};
+use monitor_core::config::{Language, LocationSetting, Place, PlaceSource, RefreshConfig};
+use monitor_core::i18n::strings;
 use monitor_core::net::HttpClient;
 use monitor_core::ui_ipc::WeatherView;
 use monitor_core::weather::{
@@ -27,6 +28,7 @@ enum WeatherCommand {
     Configure {
         location: LocationSetting,
         refresh: RefreshConfig,
+        language: Language,
     },
     RefreshNow,
     Search {
@@ -52,11 +54,13 @@ pub struct WeatherWorker {
 }
 
 impl WeatherWorker {
-    /// Aplica localização e intervalos; cancela a espera e recalcula o próximo fetch.
-    pub fn configure(&self, location: LocationSetting, refresh: RefreshConfig) {
-        let _ = self
-            .commands
-            .send(WeatherCommand::Configure { location, refresh });
+    /// Aplica localização, intervalos e idioma; cancela a espera e recalcula o próximo fetch.
+    pub fn configure(&self, location: LocationSetting, refresh: RefreshConfig, language: Language) {
+        let _ = self.commands.send(WeatherCommand::Configure {
+            location,
+            refresh,
+            language,
+        });
     }
 
     /// Pede uma tentativa imediata de clima (o descanso de 5 min é do coordenador).
@@ -70,7 +74,7 @@ impl WeatherWorker {
             self.commands.send(WeatherCommand::Search { query, reply })
         {
             let _ = reply.send(Err(WeatherError::InvalidResponse(
-                "worker de clima indisponível".to_string(),
+                "weather worker unavailable".to_string(),
             )));
         }
     }
@@ -160,6 +164,7 @@ struct WorkerState {
     fake: bool,
     location: LocationSetting,
     refresh: RefreshConfig,
+    language: Language,
     configured: bool,
     cached: Option<Cached>,
     failures: u32,
@@ -290,6 +295,7 @@ impl WorkerState {
             fake,
             location: LocationSetting::Unset,
             refresh: RefreshConfig::default(),
+            language: Language::default(),
             configured: false,
             cached: None,
             failures: 0,
@@ -305,26 +311,28 @@ impl WorkerState {
         if self.fake {
             return match &self.cached {
                 Some(cached) => weather_ready(
+                    self.language,
                     cached.place.as_ref(),
                     &cached.weather,
                     cached.fetched_at_unix,
                     age_state(Some(cached.fetched_at_unix), now),
                 ),
-                None => weather_loading(),
+                None => weather_loading(self.language),
             };
         }
         if matches!(self.location, LocationSetting::Unset) {
-            return weather_needs_location();
+            return weather_needs_location(self.language);
         }
         match &self.cached {
             Some(cached) => weather_ready(
+                self.language,
                 cached.place.as_ref(),
                 &cached.weather,
                 cached.fetched_at_unix,
                 age_state(Some(cached.fetched_at_unix), now),
             ),
-            None if self.failures > 0 => weather_offline(),
-            None => weather_loading(),
+            None if self.failures > 0 => weather_offline(self.language),
+            None => weather_loading(self.language),
         }
     }
 
@@ -370,23 +378,31 @@ impl WorkerState {
         self.force_fetch || self.next_fetch_at.is_some_and(|at| at <= now)
     }
 
-    fn configure(&mut self, location: LocationSetting, refresh: RefreshConfig, now: i64) {
+    fn configure(
+        &mut self,
+        location: LocationSetting,
+        refresh: RefreshConfig,
+        language: Language,
+        now: i64,
+    ) {
         let location_changed = self.location != location;
         let interval_changed = self.refresh.weather_mins != refresh.weather_mins;
-        if self.configured && !location_changed && !interval_changed {
+        let language_changed = self.language != language;
+        if self.configured && !location_changed && !interval_changed && !language_changed {
             return;
         }
         let first = !self.configured;
         self.configured = true;
         self.location = location.clone();
         self.refresh = refresh;
+        self.language = language;
         if location_changed || first {
             self.generation = self.generation.wrapping_add(1);
         }
         // Numa troca de localização já configurada (fora do modo fake, que busca na
         // hora), publica imediatamente `Loading`, o cache da nova localização ou
         // `Localização não definida` antes de qualquer fetch poder bloquear em HTTP.
-        if !first && location_changed && !self.fake {
+        if !first && (location_changed || language_changed) && !self.fake {
             self.announce = true;
         }
 
@@ -516,7 +532,7 @@ impl WorkerState {
         let interval_secs = i64::from(self.refresh.weather_mins.max(1)) * 60;
         self.next_fetch_at = Some(now.saturating_add(interval_secs));
         let freshness = age_state(Some(now), now);
-        let view = weather_ready(place.as_ref(), &weather, now, freshness);
+        let view = weather_ready(self.language, place.as_ref(), &weather, now, freshness);
         self.emit(view, updates);
     }
 
@@ -598,7 +614,7 @@ impl WorkerState {
             let trimmed = query.trim();
             if trimmed.chars().count() < 3 {
                 return Err(WeatherError::InvalidInput(
-                    "a busca precisa de pelo menos 3 caracteres".to_string(),
+                    strings(self.language).error_search_min_chars.to_string(),
                 ));
             }
             let needle = fold_search(trimmed);
@@ -609,7 +625,7 @@ impl WorkerState {
                 .collect());
         }
         match &self.mode {
-            Mode::Real(engine) => engine.search_places(query),
+            Mode::Real(engine) => engine.search_places(query, self.language),
             Mode::Fake => unreachable!(),
         }
     }
@@ -627,8 +643,12 @@ enum FetchOutcome {
 /// Aplica um comando; devolve `false` quando o worker deve encerrar.
 fn handle_command(state: &mut WorkerState, command: WeatherCommand) -> bool {
     match command {
-        WeatherCommand::Configure { location, refresh } => {
-            state.configure(location, refresh, unix_now());
+        WeatherCommand::Configure {
+            location,
+            refresh,
+            language,
+        } => {
+            state.configure(location, refresh, language, unix_now());
         }
         WeatherCommand::RefreshNow => state.request_refresh(),
         WeatherCommand::Search { query, reply } => {
@@ -680,8 +700,12 @@ fn worker_loop(mode: Mode, updates: Sender<WeatherView>, rx: Receiver<WeatherCom
                     // mudado a localização (ou limpado) e tornado este fetch obsoleto.
                     loop {
                         match rx.try_recv() {
-                            Ok(WeatherCommand::Configure { location, refresh }) => {
-                                state.configure(location, refresh, unix_now());
+                            Ok(WeatherCommand::Configure {
+                                location,
+                                refresh,
+                                language,
+                            }) => {
+                                state.configure(location, refresh, language, unix_now());
                             }
                             Ok(WeatherCommand::RefreshNow) => state.request_refresh(),
                             Ok(other) => deferred.push_back(other),
@@ -859,10 +883,14 @@ mod tests {
         let dir = TempDir::new("unset");
         let (tx, rx) = mpsc::channel();
         let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
-        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Unset,
+            RefreshConfig::default(),
+            Language::English,
+        );
         let view = recv_view(&rx);
         assert_eq!(view.state, IndicatorState::Unavailable);
-        assert!(view.label.contains("Localização não definida"), "{view:?}");
+        assert!(view.label.contains("Location not set"), "{view:?}");
         assert_eq!(view.place, None);
 
         worker.refresh_now();
@@ -895,6 +923,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         let view = recv_view(&rx);
         assert_eq!(view.freshness, Freshness::Fresh);
@@ -907,7 +936,7 @@ mod tests {
             view.place.as_ref().map(|p| p.name.as_str()),
             Some("São Paulo")
         );
-        assert_eq!(view.label, "Céu limpo");
+        assert_eq!(view.label, "Clear sky");
 
         let urls = calls.lock().unwrap().clone();
         assert_eq!(urls.len(), 1, "{urls:?}");
@@ -942,11 +971,12 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         let view = recv_view(&rx);
         assert_eq!(view.state, IndicatorState::Unavailable);
         assert_eq!(view.temp_c, None);
-        assert_eq!(view.label, "Sem conexão");
+        assert_eq!(view.label, "No connection");
         let urls = calls.lock().unwrap().clone();
         assert_eq!(urls.len(), 1, "uma tentativa e depois backoff: {urls:?}");
         assert!(!urls.iter().any(|url| url.contains("ipwho")), "{urls:?}");
@@ -968,7 +998,11 @@ mod tests {
         let dir = TempDir::new("ip");
         let (tx, rx) = mpsc::channel();
         let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
-        worker.configure(LocationSetting::Ip, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Ip,
+            RefreshConfig::default(),
+            Language::English,
+        );
         let view = recv_view(&rx);
         assert_eq!(
             view.place.as_ref().map(|p| p.name.as_str()),
@@ -1035,6 +1069,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         let first = recv_view(&rx);
         assert_eq!(
@@ -1050,6 +1085,7 @@ mod tests {
                 place: other_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         entered_rx
             .recv_timeout(Duration::from_secs(3))
@@ -1058,7 +1094,7 @@ mod tests {
         assert_eq!(loading.state, IndicatorState::Loading);
         assert_eq!(loading.temp_c, None);
         assert_eq!(loading.place, None);
-        assert_eq!(loading.label, "Carregando");
+        assert_eq!(loading.label, "Loading");
 
         release_tx.send(()).expect("liberar HTTP");
         let final_view = recv_view(&rx);
@@ -1120,6 +1156,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         let cached = recv_view(&rx);
         assert_eq!(cached.temp_c, Some(28.0));
@@ -1134,6 +1171,7 @@ mod tests {
                 place: other_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         entered_rx
             .recv_timeout(Duration::from_secs(3))
@@ -1141,7 +1179,11 @@ mod tests {
         let loading = recv_view(&rx);
         assert_eq!(loading.state, IndicatorState::Loading);
         assert_eq!(loading.temp_c, None);
-        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Unset,
+            RefreshConfig::default(),
+            Language::English,
+        );
         std::thread::sleep(Duration::from_millis(40));
         release_tx.send(()).expect("liberar HTTP de B");
 
@@ -1149,10 +1191,7 @@ mod tests {
         assert_eq!(needs.temp_c, None);
         assert_eq!(needs.place, None);
         assert_eq!(needs.state, IndicatorState::Unavailable);
-        assert!(
-            needs.label.contains("Localização não definida"),
-            "{needs:?}"
-        );
+        assert!(needs.label.contains("Location not set"), "{needs:?}");
         let extra = drain_views(&rx, Duration::from_millis(100));
         assert!(
             extra
@@ -1202,6 +1241,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         entered_rx
             .recv_timeout(Duration::from_secs(3))
@@ -1212,6 +1252,7 @@ mod tests {
                 place: other_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         std::thread::sleep(Duration::from_millis(40));
         release_tx.send(()).expect("liberar HTTP de A");
@@ -1265,6 +1306,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
         let view = recv_view(&rx);
         assert_eq!(view.state, IndicatorState::Ok);
@@ -1296,7 +1338,11 @@ mod tests {
         let dir = TempDir::new("idle-shutdown");
         let (tx, _rx) = mpsc::channel();
         let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
-        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Unset,
+            RefreshConfig::default(),
+            Language::English,
+        );
         std::thread::sleep(Duration::from_millis(50));
 
         let started = Instant::now();
@@ -1341,6 +1387,7 @@ mod tests {
                 place: manual_place(),
             },
             RefreshConfig::default(),
+            Language::English,
         );
 
         entered_rx
@@ -1367,7 +1414,7 @@ mod tests {
         let view = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("view offline");
-        assert_eq!(view.label, "Sem conexão");
+        assert_eq!(view.label, "No connection");
         worker.shutdown();
     }
 
@@ -1394,9 +1441,13 @@ mod tests {
         let dir = TempDir::new("blocked-search");
         let (tx, rx) = mpsc::channel();
         let mut worker = spawn(client, dir.path().join("weather-cache.json"), tx);
-        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Unset,
+            RefreshConfig::default(),
+            Language::English,
+        );
         let needs = recv_view(&rx);
-        assert!(needs.label.contains("Localização não definida"));
+        assert!(needs.label.contains("Location not set"));
 
         let (reply_tx, reply_rx) = mpsc::channel();
         worker.search("São".to_string(), reply_tx);
@@ -1466,15 +1517,47 @@ mod tests {
     }
 
     #[test]
+    fn language_change_reemits_current_weather_without_network() {
+        let (tx, rx) = mpsc::channel();
+        let mut worker = spawn_fake(tx);
+        let place = manual_place();
+        worker.configure(
+            LocationSetting::Manual {
+                place: place.clone(),
+            },
+            RefreshConfig::default(),
+            Language::English,
+        );
+        let english = recv_view(&rx);
+        assert_eq!(english.label, "Clear sky");
+        assert!(english.description.contains("Updated at"));
+
+        worker.configure(
+            LocationSetting::Manual { place },
+            RefreshConfig::default(),
+            Language::PortugueseBrazil,
+        );
+        let pt_br = recv_view(&rx);
+        assert_eq!(pt_br.label, "Céu limpo");
+        assert!(pt_br.description.contains("Atualizado às"));
+        assert_eq!(pt_br.temp_c, Some(28.0));
+        worker.shutdown();
+    }
+
+    #[test]
     fn fake_mode_serves_weather_and_fixed_city_search_without_network() {
         let (tx, rx) = mpsc::channel();
         let mut worker = spawn_fake(tx);
-        worker.configure(LocationSetting::Unset, RefreshConfig::default());
+        worker.configure(
+            LocationSetting::Unset,
+            RefreshConfig::default(),
+            Language::English,
+        );
         let view = recv_view(&rx);
         assert_eq!(view.state, IndicatorState::Ok);
         assert_eq!(view.temp_c, Some(28.0));
         assert_eq!(view.place, None, "fake sem IP e sem localização escolhida");
-        assert_eq!(view.label, "Céu limpo");
+        assert_eq!(view.label, "Clear sky");
 
         let (reply_tx, reply_rx) = mpsc::channel();
         worker.search("sao".to_string(), reply_tx);

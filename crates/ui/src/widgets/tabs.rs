@@ -2,8 +2,10 @@
 
 use gpui::prelude::*;
 use gpui::{CursorStyle, Div, FocusHandle, FontWeight, Role, Stateful, div, px};
+use monitor_core::config::Language;
 use monitor_core::ui_ipc::PanelTab;
 
+use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{FONT_FAMILY, FONT_SIZE_BODY};
 
@@ -16,23 +18,25 @@ pub fn tab_dom_id(tab: PanelTab) -> &'static str {
     }
 }
 
-pub fn tab_label(tab: PanelTab) -> &'static str {
+pub fn tab_label(tab: PanelTab, language: Language) -> &'static str {
+    let s = t(language);
     match tab {
-        PanelTab::Panel => "Painel",
-        PanelTab::Climate => "Clima",
-        PanelTab::System => "Sistema",
+        PanelTab::Panel => s.tab_panel,
+        PanelTab::Climate => s.tab_climate,
+        PanelTab::System => s.tab_system,
     }
 }
 
 pub fn tab_button(
     tab: PanelTab,
+    language: Language,
     selected: bool,
     palette: &Palette,
     focus: &FocusHandle,
     focused: bool,
 ) -> Stateful<Div> {
     let id = tab_dom_id(tab);
-    let label = tab_label(tab);
+    let label = tab_label(tab, language);
     let ring = if focused {
         palette.focus
     } else {

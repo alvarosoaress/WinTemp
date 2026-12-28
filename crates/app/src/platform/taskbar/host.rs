@@ -931,15 +931,15 @@ pub(crate) unsafe fn handle_strip_message(
             // adiados e encerrarem o menu via EndMenu; o `HostState` continua vivo até
             // `leave()` e só então a janela oculta é destruída, depois de soltar o
             // empréstimo e sem tocar no estado de novo.
-            let owner = match unsafe { state_ptr.as_mut() } {
+            let (owner, language) = match unsafe { state_ptr.as_mut() } {
                 Some(state) => {
                     state.before_context_menu();
                     state.modal.enter();
-                    Some(state.host)
+                    (Some(state.host), state.model.language)
                 }
-                None => None,
+                None => (None, Default::default()),
             };
-            let event = owner.and_then(strip::show_context_menu);
+            let event = owner.and_then(|owner| strip::show_context_menu(owner, language));
             let mut destroy_host: Option<HWND> = None;
             if let Some(state) = unsafe { state_ptr.as_mut() } {
                 let shutdown_pending = state.modal.leave();

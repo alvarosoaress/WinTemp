@@ -128,6 +128,17 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn update_copy(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        aria_label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        self.aria_label = aria_label.into();
+        cx.notify();
+    }
+
     pub fn content(&self) -> &str {
         &self.content
     }

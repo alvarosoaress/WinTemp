@@ -12,10 +12,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use monitor_core::config::{Config, LocationSetting, PlaceSource, RefreshConfig, TrayMode};
+use monitor_core::config::{
+    Config, Language, LocationSetting, PlaceSource, RefreshConfig, TrayMode,
+};
 use monitor_core::config_store::{ConfigLoad, LoadStatus, StoreError};
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
 use monitor_core::domain::{IndicatorKind, MonitorInfo, PlacementMode, ReadingState};
+use monitor_core::i18n::{fill, strings};
 use monitor_core::net::WinHttpClient;
 use monitor_core::sensors::CpuClient;
 use monitor_core::ui_ipc::{
@@ -111,12 +114,17 @@ impl BackendHandle {
 pub trait BackendPorts {
     fn sensor_refresh(&mut self);
     fn sensor_set_interval(&mut self, interval: Duration);
-    fn weather_configure(&mut self, location: LocationSetting, refresh: RefreshConfig);
+    fn weather_configure(
+        &mut self,
+        location: LocationSetting,
+        refresh: RefreshConfig,
+        language: Language,
+    );
     fn weather_refresh_now(&mut self);
     fn weather_search(&mut self, conn_id: u64, request_id: u64, query: String);
     fn persist_save(&mut self, request_id: u64, config: Config);
     fn taskbar_set_model(&mut self, model: StripModel);
-    fn monitors(&mut self) -> Vec<MonitorInfo>;
+    fn monitors(&mut self, language: Language) -> Vec<MonitorInfo>;
     fn taskbar_set_placement(&mut self, placement: TaskbarPlacement);
     fn taskbar_set_tray_only(&mut self, tray_only: bool);
     fn panel_open(&mut self, tab: Option<PanelTab>);
@@ -387,8 +395,13 @@ impl BackendPorts for RealPorts {
         self.sensors.set_interval(interval);
     }
 
-    fn weather_configure(&mut self, location: LocationSetting, refresh: RefreshConfig) {
-        self.weather.configure(location, refresh);
+    fn weather_configure(
+        &mut self,
+        location: LocationSetting,
+        refresh: RefreshConfig,
+        language: Language,
+    ) {
+        self.weather.configure(location, refresh, language);
     }
 
     fn weather_refresh_now(&mut self) {
@@ -404,7 +417,7 @@ impl BackendPorts for RealPorts {
             .spawn(move || {
                 let result = reply_rx.recv().unwrap_or_else(|_| {
                     Err(WeatherError::InvalidResponse(
-                        "worker de clima indisponível".to_string(),
+                        "weather worker unavailable".to_string(),
                     ))
                 });
                 let _ = events.send(BackendEvent::PlacesResult {
@@ -436,8 +449,8 @@ impl BackendPorts for RealPorts {
         self.taskbar.set_model(model);
     }
 
-    fn monitors(&mut self) -> Vec<MonitorInfo> {
-        crate::platform::monitor::enumerate_monitors()
+    fn monitors(&mut self, language: Language) -> Vec<MonitorInfo> {
+        crate::platform::monitor::enumerate_monitors(language)
     }
 
     fn taskbar_set_placement(&mut self, placement: TaskbarPlacement) {
@@ -602,6 +615,7 @@ pub struct Coordinator {
     pending_helper: Option<PendingHelper>,
     next_save_request: u64,
     last_indicators: Option<Vec<monitor_core::domain::IndicatorView>>,
+    last_strip_language: Option<Language>,
     startup_effective: bool,
     clock: Box<dyn Clock>,
 }
@@ -612,6 +626,7 @@ impl Coordinator {
         config_load_status: ConfigLoadStatus,
         clock: Box<dyn Clock>,
     ) -> Self {
+        let language = load.config.language;
         Self {
             config: load.config,
             save_status: SaveStatus::Idle,
@@ -620,7 +635,7 @@ impl Coordinator {
                 gpu: ReadingState::Loading,
                 cpu: ReadingState::Loading,
             },
-            weather: weather_loading(),
+            weather: weather_loading(language),
             helper: monitor_core::ui_ipc::HelperStatus::NotInstalled,
             placement: PlacementMode::Hidden,
             monitors: Vec::new(),
@@ -630,6 +645,7 @@ impl Coordinator {
             pending_helper: None,
             next_save_request: 1,
             last_indicators: None,
+            last_strip_language: None,
             startup_effective: false,
             clock,
         }
@@ -641,7 +657,11 @@ impl Coordinator {
         ports.sensor_set_interval(Duration::from_secs(
             self.config.refresh.sensors_secs.max(1) as u64
         ));
-        ports.weather_configure(self.config.weather.location.clone(), self.config.refresh);
+        ports.weather_configure(
+            self.config.weather.location.clone(),
+            self.config.refresh,
+            self.config.language,
+        );
         if matches!(self.config.tray.mode, TrayMode::TrayOnly) {
             ports.taskbar_set_tray_only(true);
         }
@@ -650,7 +670,7 @@ impl Coordinator {
             // Persiste o valor reconciliado pelo fluxo normal (save silencioso).
             self.enqueue_background_save(self.config.clone(), ports);
         }
-        self.monitors = ports.monitors();
+        self.monitors = ports.monitors(self.config.language);
         ports.taskbar_set_placement((&self.config.tray).into());
         self.publish(ports);
     }
@@ -681,7 +701,7 @@ impl Coordinator {
                 self.readings.cpu = update.cpu;
                 // Durante Installing/Removing o estado transitório prevalece até HelperFinished.
                 if self.pending_helper.is_none() {
-                    self.helper = derive_helper_status(&self.readings.cpu);
+                    self.helper = derive_helper_status(&self.readings.cpu, self.config.language);
                 }
                 self.publish(ports);
             }
@@ -718,16 +738,19 @@ impl Coordinator {
     fn publish(&mut self, ports: &mut dyn BackendPorts) {
         // O estado efetivo do autostart é lido do registro em todo snapshot publicado.
         self.startup_effective = ports.startup_effective();
-        self.monitors = ports.monitors();
+        self.monitors = ports.monitors(self.config.language);
         let snapshot = self.snapshot();
         if let Some(conn) = &self.conn {
             let _ = conn.sink.send(UiServerMessage::Snapshot(snapshot.clone()));
         }
-        if self.last_indicators.as_ref() != Some(&snapshot.indicators) {
-            ports.taskbar_set_model(StripModel {
-                segments: snapshot.indicators.clone(),
-            });
+        let strip_model =
+            StripModel::with_language(snapshot.indicators.clone(), self.config.language);
+        let indicators_changed = self.last_indicators.as_ref() != Some(&snapshot.indicators);
+        let strip_language_changed = self.last_strip_language != Some(self.config.language);
+        if indicators_changed || strip_language_changed {
+            ports.taskbar_set_model(strip_model);
             self.last_indicators = Some(snapshot.indicators.clone());
+            self.last_strip_language = Some(self.config.language);
         }
         ports.notify_control(ControlMsg::Snapshot(Box::new(snapshot)));
     }
@@ -801,6 +824,10 @@ impl Coordinator {
                 if let UiCommand::SetStartup { enabled } = command
                     && let Err(message) = ports.autostart_set(enabled)
                 {
+                    let message = fill(
+                        strings(self.config.language).error_autostart,
+                        &[("message", &message)],
+                    );
                     self.reply(
                         &sink,
                         id,
@@ -833,14 +860,26 @@ impl Coordinator {
             Ok(ConfigChange::OpenExternal { url }) => {
                 let response = match ports.open_external(&url) {
                     Ok(()) => Ok(UiValue::None),
-                    Err(message) => Err(UiError::new(UiErrorCode::Internal, message)),
+                    Err(message) => Err(UiError::new(
+                        UiErrorCode::Internal,
+                        fill(
+                            strings(self.config.language).error_open_external,
+                            &[("message", &message)],
+                        ),
+                    )),
                 };
                 self.reply(&sink, id, response);
             }
             Ok(ConfigChange::OpenLogs) => {
                 let response = match ports.open_logs() {
                     Ok(()) => Ok(UiValue::None),
-                    Err(message) => Err(UiError::new(UiErrorCode::Internal, message)),
+                    Err(message) => Err(UiError::new(
+                        UiErrorCode::Internal,
+                        fill(
+                            strings(self.config.language).error_open_logs,
+                            &[("message", &message)],
+                        ),
+                    )),
                 };
                 self.reply(&sink, id, response);
             }
@@ -863,7 +902,7 @@ impl Coordinator {
                 command_id,
                 Err(UiError::new(
                     UiErrorCode::Busy,
-                    "Já existe uma operação do auxiliar de CPU em andamento",
+                    strings(self.config.language).error_helper_busy,
                 )),
             ),
             HelperRequestOutcome::NoOp => {
@@ -901,7 +940,7 @@ impl Coordinator {
         let result = match (action, exit_code) {
             (HelperAction::Activate, setup_cpu::EXIT_OK_INSTALL) => {
                 let reading = ports.sample_cpu_reading();
-                self.helper = helper_status_from_reading(reading);
+                self.helper = helper_status_from_reading(reading, self.config.language);
                 ports.sensor_refresh();
                 Ok(UiValue::None)
             }
@@ -911,10 +950,11 @@ impl Coordinator {
                 Ok(UiValue::None)
             }
             _ => {
-                self.helper = setup_cpu::exit_code_to_status(exit_code);
+                let language = self.config.language;
+                self.helper = setup_cpu::exit_code_to_status(exit_code, language);
                 Err(UiError::new(
                     UiErrorCode::Internal,
-                    setup_cpu::exit_code_message(exit_code),
+                    setup_cpu::exit_code_message(language, exit_code),
                 ))
             }
         };
@@ -938,7 +978,7 @@ impl Coordinator {
                 command_id,
                 Err(UiError::new(
                     UiErrorCode::Busy,
-                    "Muitas alterações pendentes; aguarde a gravação terminar",
+                    strings(self.config.language).error_too_many_pending,
                 )),
             );
             return;
@@ -1061,7 +1101,7 @@ impl Coordinator {
                 }
             }
             Err(error) => {
-                let message = error.to_string();
+                let message = error.localized(self.config.language);
                 let failed: Vec<PendingSave> = self.pending_saves.drain(..).collect();
                 self.save_status = SaveStatus::Failed {
                     message: message.clone(),
@@ -1086,20 +1126,26 @@ impl Coordinator {
                 self.config.refresh.sensors_secs.max(1) as u64
             ));
         }
+        let language_changed = old.language != self.config.language;
         if old.weather.location != self.config.weather.location {
             // Troca de localização (ou limpeza): o clima da localização anterior deixa
             // de ser exibido na hora; o worker publica Loading/needs-location ou o cache
             // da nova localização antes de qualquer HTTP.
             self.weather = if matches!(self.config.weather.location, LocationSetting::Unset) {
-                weather_needs_location()
+                weather_needs_location(self.config.language)
             } else {
-                weather_loading()
+                weather_loading(self.config.language)
             };
         }
         if old.weather.location != self.config.weather.location
             || old.refresh.weather_mins != self.config.refresh.weather_mins
+            || language_changed
         {
-            ports.weather_configure(self.config.weather.location.clone(), self.config.refresh);
+            ports.weather_configure(
+                self.config.weather.location.clone(),
+                self.config.refresh,
+                self.config.language,
+            );
         }
         let old_tray_only = matches!(old.tray.mode, TrayMode::TrayOnly);
         let new_tray_only = matches!(self.config.tray.mode, TrayMode::TrayOnly);
@@ -1125,7 +1171,7 @@ impl Coordinator {
         };
         let response = match result {
             Ok(places) => Ok(UiValue::Places(places)),
-            Err(error) => Err(weather_error_to_ui_error(error)),
+            Err(error) => Err(weather_error_to_ui_error(error, self.config.language)),
         };
         self.reply(&conn.sink, request_id, response);
     }
@@ -1220,18 +1266,17 @@ fn weather_matches_location(location: &LocationSetting, view: &WeatherView) -> b
     }
 }
 
-fn weather_error_to_ui_error(error: WeatherError) -> UiError {
+fn weather_error_to_ui_error(error: WeatherError, language: Language) -> UiError {
+    let t = strings(language);
     match error {
         WeatherError::InvalidInput(message) => UiError::new(UiErrorCode::InvalidInput, message),
-        WeatherError::NoLocation => {
-            UiError::new(UiErrorCode::NoLocation, "Localização não definida")
-        }
+        WeatherError::NoLocation => UiError::new(UiErrorCode::NoLocation, t.error_location_not_set),
         WeatherError::RateLimited { retry_after_secs } => UiError {
             code: UiErrorCode::Internal,
-            message: "Limite do serviço de clima atingido".to_string(),
+            message: t.error_weather_rate_limited.to_string(),
             retry_after_secs,
         },
-        other => UiError::new(UiErrorCode::Internal, other.to_string()),
+        other => UiError::new(UiErrorCode::Internal, other.localized_message(language)),
     }
 }
 
@@ -1288,13 +1333,14 @@ mod tests {
     struct MockPorts {
         sensor_refresh_calls: usize,
         sensor_intervals: Vec<Duration>,
-        weather_configured: Vec<(LocationSetting, RefreshConfig)>,
+        weather_configured: Vec<(LocationSetting, RefreshConfig, Language)>,
         weather_refresh_calls: usize,
         searches: Vec<(u64, u64, String)>,
         saves: Vec<(u64, Config)>,
         taskbar_models: Vec<StripModel>,
         taskbar_placements: Vec<TaskbarPlacement>,
         monitors: Vec<MonitorInfo>,
+        monitor_languages: Vec<Language>,
         tray_only: Vec<bool>,
         panel_opens: Vec<Option<PanelTab>>,
         control_msgs: Vec<ControlMsg>,
@@ -1323,6 +1369,7 @@ mod tests {
                 taskbar_models: Vec::new(),
                 taskbar_placements: Vec::new(),
                 monitors: Vec::new(),
+                monitor_languages: Vec::new(),
                 tray_only: Vec::new(),
                 panel_opens: Vec::new(),
                 control_msgs: Vec::new(),
@@ -1351,8 +1398,13 @@ mod tests {
         fn sensor_set_interval(&mut self, interval: Duration) {
             self.sensor_intervals.push(interval);
         }
-        fn weather_configure(&mut self, location: LocationSetting, refresh: RefreshConfig) {
-            self.weather_configured.push((location, refresh));
+        fn weather_configure(
+            &mut self,
+            location: LocationSetting,
+            refresh: RefreshConfig,
+            language: Language,
+        ) {
+            self.weather_configured.push((location, refresh, language));
         }
         fn weather_refresh_now(&mut self) {
             self.weather_refresh_calls += 1;
@@ -1366,7 +1418,8 @@ mod tests {
         fn taskbar_set_model(&mut self, model: StripModel) {
             self.taskbar_models.push(model);
         }
-        fn monitors(&mut self) -> Vec<MonitorInfo> {
+        fn monitors(&mut self, language: Language) -> Vec<MonitorInfo> {
+            self.monitor_languages.push(language);
             self.monitors.clone()
         }
         fn taskbar_set_placement(&mut self, placement: TaskbarPlacement) {
@@ -1919,7 +1972,10 @@ mod tests {
         );
         assert_eq!(snapshot.weather.state, IndicatorState::Loading);
 
-        coordinator.handle_event(BackendEvent::Weather(weather_needs_location()), &mut ports);
+        coordinator.handle_event(
+            BackendEvent::Weather(weather_needs_location(Language::English)),
+            &mut ports,
+        );
         let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
             panic!("esperado Snapshot sem localização");
         };
@@ -1927,6 +1983,7 @@ mod tests {
         assert_eq!(snapshot.indicators[2].text, "—");
 
         let weather = weather_ready(
+            Language::English,
             Some(&manual_place()),
             &monitor_core::weather::WeatherNow {
                 temp_c: 28.0,
@@ -2482,6 +2539,7 @@ mod tests {
 
     fn weather_view_for(place: &Place, temp_c: f32) -> WeatherView {
         weather_ready(
+            Language::English,
             Some(place),
             &monitor_core::weather::WeatherNow {
                 temp_c,
@@ -2650,7 +2708,7 @@ mod tests {
         assert_eq!(snapshot.weather.state, IndicatorState::Unavailable);
         assert_eq!(snapshot.weather.temp_c, None);
         assert_eq!(snapshot.weather.place, None);
-        assert!(snapshot.weather.label.contains("Localização não definida"));
+        assert!(snapshot.weather.label.contains("Location not set"));
         assert_eq!(
             ports.weather_configured.last().unwrap().0,
             LocationSetting::Unset
@@ -3117,7 +3175,7 @@ mod tests {
             match snapshot.helper {
                 HelperStatus::Error { code, message } => {
                     assert_eq!(code, 5);
-                    assert!(message.contains("Reinicie o Windows"), "{message}");
+                    assert!(message.contains("Restart Windows"), "{message}");
                 }
                 other => panic!("esperado Error 5, veio {other:?}"),
             }
@@ -3153,14 +3211,22 @@ mod tests {
             let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
                 panic!("Snapshot");
             };
-            assert_eq!(snapshot.helper, exit_code_to_status(code), "código {code}");
+            assert_eq!(
+                snapshot.helper,
+                exit_code_to_status(code, Language::English),
+                "código {code}"
+            );
             let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
                 panic!("CommandResult");
             };
             assert_eq!(id, 1);
             let error = result.unwrap_err();
             assert_eq!(error.code, UiErrorCode::Internal, "código {code}");
-            assert_eq!(error.message, exit_code_message(code), "código {code}");
+            assert_eq!(
+                error.message,
+                exit_code_message(Language::English, code),
+                "código {code}"
+            );
             assert_eq!(ports.sensor_refresh_calls, 0, "código {code}");
             assert!(coordinator.pending_helper.is_none());
             if code == 1223 {
@@ -3394,6 +3460,7 @@ mod tests {
         weather_worker.configure(
             coordinator.config.weather.location.clone(),
             coordinator.config.refresh,
+            coordinator.config.language,
         );
 
         let sensor_update = sensor_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -3421,7 +3488,7 @@ mod tests {
 
     #[test]
     fn weather_needs_location_view_is_unavailable() {
-        let view = weather_needs_location();
+        let view = weather_needs_location(Language::English);
         assert_eq!(view.state, IndicatorState::Unavailable);
         assert_eq!(view.temp_c, None);
     }
@@ -3451,7 +3518,10 @@ mod tests {
         assert_eq!(id, 21);
         let error = result.unwrap_err();
         assert_eq!(error.code, UiErrorCode::SaveFailed);
-        assert_eq!(error.message, "acesso negado ao registro");
+        assert_eq!(
+            error.message,
+            "Could not update startup: acesso negado ao registro"
+        );
         assert_eq!(ports.autostart_set_calls, vec![true]);
         assert!(ports.saves.is_empty(), "falha no registro não envia save");
         assert!(!coordinator.config.startup.with_windows);
@@ -3859,5 +3929,74 @@ mod tests {
             assert_eq!(id, command_id);
             assert_eq!(result, Ok(UiValue::None));
         }
+    }
+
+    #[test]
+    fn language_command_saves_and_reconfigures_weather_and_strip() {
+        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        send_command(
+            &mut coordinator,
+            &mut ports,
+            1,
+            40,
+            UiCommand::SetLanguage {
+                language: Language::PortugueseBrazil,
+            },
+        );
+        let (request_id, candidate) = ports
+            .saves
+            .last()
+            .cloned()
+            .expect("comando de idioma deveria salvar");
+        assert_eq!(candidate.language, Language::PortugueseBrazil);
+        assert_eq!(coordinator.config.language, Language::English);
+
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot após salvar idioma");
+        };
+        assert_eq!(snapshot.config.language, Language::PortugueseBrazil);
+        assert_eq!(
+            ports.weather_configured.last().unwrap().2,
+            Language::PortugueseBrazil
+        );
+        assert_eq!(
+            ports.monitor_languages.last(),
+            Some(&Language::PortugueseBrazil)
+        );
+        let strip = ports
+            .taskbar_models
+            .last()
+            .expect("modelo da faixa atualizado no idioma novo");
+        assert_eq!(strip.language, Language::PortugueseBrazil);
+        let UiServerMessage::CommandResult { id, result } = recv(&rx) else {
+            panic!("esperado CommandResult");
+        };
+        assert_eq!(id, 40);
+        assert_eq!(result, Ok(UiValue::None));
+
+        coordinator.handle_event(
+            BackendEvent::Weather(weather_needs_location(Language::PortugueseBrazil)),
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot do clima em português");
+        };
+        assert_eq!(snapshot.weather.label, "Localização não definida");
+        let weather = snapshot
+            .indicators
+            .iter()
+            .find(|view| view.kind == IndicatorKind::Weather)
+            .expect("clima visível");
+        assert_eq!(weather.detail, "Localização não definida");
     }
 }

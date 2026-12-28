@@ -3,16 +3,18 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Rgba, Role, Window, div, px, svg};
 use monitor_core::config::{
-    IconConfig, RefreshKind, SENSOR_INTERVALS_SECS, WEATHER_INTERVALS_MINS,
+    IconConfig, Language, RefreshKind, SENSOR_INTERVALS_SECS, WEATHER_INTERVALS_MINS,
 };
 use monitor_core::domain::{IndicatorKind, IndicatorState, ReadingState, WeatherIcon};
+use monitor_core::i18n::fill;
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
 use crate::assets::icon_kind_path;
+use crate::i18n::t;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
-    ControlKey, PREVIEW_EMPTY_TEXT, ViewModel, preview_items, reading_state_text, reading_value_c,
+    ControlKey, ViewModel, preview_empty_text, preview_items, reading_state_text, reading_value_c,
     reading_value_text, weather_row_state, weather_row_value,
 };
 use crate::views::{card, section_title, temperature_color};
@@ -21,11 +23,11 @@ use crate::widgets::button::{ButtonSize, ButtonVariant, button, icon_button};
 use crate::widgets::segmented::{segmented_group, segmented_option};
 use crate::widgets::switch::switch;
 
-fn kind_name(kind: IndicatorKind) -> &'static str {
+fn kind_name(kind: IndicatorKind, language: Language) -> &'static str {
     match kind {
         IndicatorKind::Gpu => "GPU",
         IndicatorKind::Cpu => "CPU",
-        IndicatorKind::Weather => "Clima",
+        IndicatorKind::Weather => t(language).weather,
     }
 }
 
@@ -45,31 +47,33 @@ fn indicator_value(
     snapshot: &AppSnapshot,
     kind: IndicatorKind,
 ) -> (String, String, Option<f32>, bool) {
+    let language = snapshot.config.language;
+    let s = t(language);
     // (valor, estado/descrição, temperatura para cor, disponível)
     match kind {
         IndicatorKind::Gpu => {
             let state = &snapshot.readings.gpu;
-            let value = reading_value_text(state);
+            let value = reading_value_text(language, state);
             let detail = match state {
-                ReadingState::Ok { .. } => "Temperatura da GPU".to_string(),
-                other => reading_state_text(other),
+                ReadingState::Ok { .. } => s.gpu_temperature.to_string(),
+                other => reading_state_text(language, other),
             };
             let available = matches!(state, ReadingState::Ok { .. } | ReadingState::Stale { .. });
             (value, detail, reading_value_c(state), available)
         }
         IndicatorKind::Cpu => {
             let state = &snapshot.readings.cpu;
-            let value = reading_value_text(state);
+            let value = reading_value_text(language, state);
             let detail = match state {
-                ReadingState::Ok { .. } => "Temperatura da CPU".to_string(),
-                other => reading_state_text(other),
+                ReadingState::Ok { .. } => s.cpu_temperature.to_string(),
+                other => reading_state_text(language, other),
             };
             let available = matches!(state, ReadingState::Ok { .. } | ReadingState::Stale { .. });
             (value, detail, reading_value_c(state), available)
         }
         IndicatorKind::Weather => {
-            let value = weather_row_value(&snapshot.weather);
-            let detail = weather_row_state(&snapshot.weather);
+            let value = weather_row_value(language, &snapshot.weather);
+            let detail = weather_row_state(language, &snapshot.weather);
             let available = matches!(
                 snapshot.weather.state,
                 IndicatorState::Ok | IndicatorState::Stale
@@ -96,12 +100,13 @@ fn preview_color(
 }
 
 fn preview_a11y(snapshot: &AppSnapshot) -> String {
+    let s = t(snapshot.config.language);
     let items = preview_items(snapshot);
     if items.is_empty() {
-        return "Prévia na barra de tarefas: nenhum indicador visível.".to_string();
+        return s.panel_preview_a11y_empty.to_string();
     }
     let parts: Vec<String> = items.iter().map(|view| view.detail.clone()).collect();
-    format!("Prévia na barra de tarefas: {}.", parts.join("; "))
+    fill(s.panel_preview_a11y, &[("items", &parts.join("; "))])
 }
 
 fn preview_strip(snapshot: &AppSnapshot, palette: &Palette) -> AnyElement {
@@ -127,7 +132,7 @@ fn preview_strip(snapshot: &AppSnapshot, palette: &Palette) -> AnyElement {
             .font_family(FONT_FAMILY)
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
-            .child(PREVIEW_EMPTY_TEXT)
+            .child(preview_empty_text(snapshot.config.language))
             .into_any_element();
     }
 
@@ -160,6 +165,8 @@ fn indicator_rows(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> Vec<AnyElement> {
+    let language = snapshot.config.language;
+    let s = t(language);
     let order = snapshot.config.indicators.order.clone();
     let last_index = order.len().saturating_sub(1);
     let mut rows = Vec::with_capacity(order.len());
@@ -181,11 +188,11 @@ fn indicator_rows(
         let up_focus = app.handle(up_id, cx);
         let down_focus = app.handle(down_id, cx);
         let switch_focus = app.handle(switch_id, cx);
-        let name = kind_name(kind);
+        let name = kind_name(kind, language);
 
         let up_button = icon_button(
             up_id,
-            format!("Mover {name} para cima"),
+            fill(s.move_up, &[("name", name)]),
             "icons/chevron-up.svg",
             palette,
             Some(&up_focus),
@@ -196,7 +203,7 @@ fn indicator_rows(
 
         let down_button = icon_button(
             down_id,
-            format!("Mover {name} para baixo"),
+            fill(s.move_down, &[("name", name)]),
             "icons/chevron-down.svg",
             palette,
             Some(&down_focus),
@@ -211,7 +218,7 @@ fn indicator_rows(
         };
         let switch_el = switch(
             switch_id,
-            format!("Mostrar {name}"),
+            fill(s.show_indicator, &[("name", name)]),
             visible,
             palette,
             Some(&switch_focus),
@@ -226,9 +233,21 @@ fn indicator_rows(
         } else {
             palette.text_secondary
         };
-        let row_a11y = format!(
-            "{name}: {value}. {detail}. {}",
-            if visible { "Visível" } else { "Oculto" }
+        let row_a11y = fill(
+            s.indicator_row_a11y,
+            &[
+                ("name", name),
+                ("value", &value),
+                ("detail", &detail),
+                (
+                    "visibility",
+                    if visible {
+                        s.visibility_visible
+                    } else {
+                        s.visibility_hidden
+                    },
+                ),
+            ],
         );
 
         let mut row = div()
@@ -269,7 +288,7 @@ fn indicator_rows(
                             } else {
                                 palette.text_secondary
                             })
-                            .child(kind_name(kind)),
+                            .child(kind_name(kind, language)),
                     )
                     .child(
                         div()
@@ -431,12 +450,13 @@ pub(crate) struct RefreshControl {
 }
 
 pub(crate) fn refresh_control(view: &ViewModel, now_ms: i64) -> RefreshControl {
+    let s = t(view.language);
     let pending = view.is_pending(&ControlKey::RefreshNow);
     let secondary = view
         .refresh_remaining_secs(now_ms)
-        .map(|secs| format!("Clima em descanso · {}", format_countdown(secs)));
+        .map(|secs| fill(s.weather_cooldown, &[("time", &format_countdown(secs))]));
     RefreshControl {
-        label: "Atualizar agora",
+        label: s.update_now,
         secondary,
         enabled: !pending,
     }
@@ -449,6 +469,7 @@ pub(crate) fn render(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let s = t(snapshot.config.language);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     // Prévia
@@ -458,7 +479,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Prévia na barra de tarefas", palette))
+            .child(section_title(s.panel_preview_title, palette))
             .child(preview_strip(snapshot, palette))
             .into_any_element(),
     );
@@ -471,7 +492,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Indicadores", palette))
+            .child(section_title(s.panel_indicators, palette))
             .child(card(palette).py(px(4.0)).children(rows))
             .into_any_element(),
     );
@@ -482,8 +503,8 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Sensores",
-        "Intervalo dos sensores",
+        s.sensors,
+        s.sensors_interval_aria,
         RefreshKind::Sensors,
         &SENSOR_INTERVALS_SECS,
         snapshot.config.refresh.sensors_secs,
@@ -498,8 +519,8 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Clima",
-        "Intervalo do clima",
+        s.weather,
+        s.weather_interval_aria,
         RefreshKind::Weather,
         &WEATHER_INTERVALS_MINS,
         snapshot.config.refresh.weather_mins,
@@ -556,7 +577,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Atualização", palette))
+            .child(section_title(s.panel_refresh, palette))
             .child(
                 card(palette)
                     .gap(px(12.0))
@@ -645,14 +666,17 @@ mod tests {
         // Descanso de 5 min ativo: botão continua habilitado com rótulo fixo e
         // contagem apenas como texto secundário.
         let control = refresh_control(&view, t);
-        assert_eq!(control.label, "Atualizar agora");
+        assert_eq!(control.label, "Refresh now");
         assert!(control.enabled);
         assert_eq!(
             control.secondary.as_deref(),
-            Some("Clima em descanso · 5:00")
+            Some("Weather cooling down · 5:00")
         );
         let later = refresh_control(&view, t + 4_000);
-        assert_eq!(later.secondary.as_deref(), Some("Clima em descanso · 4:56"));
+        assert_eq!(
+            later.secondary.as_deref(),
+            Some("Weather cooling down · 4:56")
+        );
         assert!(later.enabled);
 
         // Clique durante o descanso: não há bloqueio por pendência; o comando é
@@ -674,18 +698,18 @@ mod tests {
         assert_eq!(
             view.toast()
                 .map(|toast| (toast.tone, toast.message.as_str())),
-            Some((ToastTone::Info, "Sensores atualizados; clima em descanso"))
+            Some((ToastTone::Info, "Sensors updated; weather cooling down"))
         );
         let after_click = refresh_control(&view, click_time);
         assert!(after_click.enabled);
         assert_eq!(
             after_click.secondary.as_deref(),
-            Some("Clima em descanso · 4:50")
+            Some("Weather cooling down · 4:50")
         );
-        // O botão volta a "Atualizar agora" e some o texto secundário quando o
+        // O botão volta a "Refresh now" e some o texto secundário quando o
         // descanso termina.
         let ended = refresh_control(&view, click_time + 290_000);
-        assert_eq!(ended.label, "Atualizar agora");
+        assert_eq!(ended.label, "Refresh now");
         assert_eq!(ended.secondary, None);
         assert!(ended.enabled);
     }

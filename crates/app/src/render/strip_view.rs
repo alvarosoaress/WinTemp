@@ -1,6 +1,7 @@
 //! Visão pura da faixa: texto de cada segmento, cores, opacidade, layout em pixels e
 //! teste de posição (hit-test). Não chama o Windows nem o Direct2D.
 
+use monitor_core::config::Language;
 use monitor_core::domain::{
     HeatLevel, IconKind, IndicatorKind, IndicatorState, IndicatorView, PlacementMode, heat_level,
 };
@@ -53,18 +54,29 @@ pub const DANGER_DARK: [u8; 3] = [0xFF, 0x6B, 0x5E];
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StripModel {
     pub segments: Vec<IndicatorView>,
+    /// Idioma dos rótulos e do menu de contexto da faixa.
+    pub language: Language,
 }
 
 impl StripModel {
     /// Modelo com os segmentos informados.
     pub fn new(segments: Vec<IndicatorView>) -> Self {
-        Self { segments }
+        Self {
+            segments,
+            language: Language::default(),
+        }
+    }
+
+    /// Modelo com segmentos e idioma explícitos.
+    pub fn with_language(segments: Vec<IndicatorView>, language: Language) -> Self {
+        Self { segments, language }
     }
 
     /// Modelo sem segmentos (válido; a faixa fica sem largura).
     pub fn empty() -> Self {
         Self {
             segments: Vec::new(),
+            language: Language::default(),
         }
     }
 

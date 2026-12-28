@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    Config, CpuIconChoice, FallbackIconMode, GpuIconChoice, MonitorChoice, Place, RefreshKind,
-    Theme, TrayMode, WeatherIconChoice,
+    Config, CpuIconChoice, FallbackIconMode, GpuIconChoice, Language, MonitorChoice, Place,
+    RefreshKind, Theme, TrayMode, WeatherIconChoice,
 };
 use crate::domain::{
     IndicatorKind, IndicatorState, IndicatorView, MonitorInfo, PlacementMode, ReadingState,
@@ -140,6 +140,7 @@ pub enum UiCommand {
     MoveIndicator { kind: IndicatorKind, delta: i8 },
     SetRefresh { kind: RefreshKind, value: u32 },
     SetTheme { theme: Theme },
+    SetLanguage { language: Language },
     SetGpuIcon { icon: GpuIconChoice },
     SetCpuIcon { icon: CpuIconChoice },
     SetWeatherIcon { mode: WeatherIconChoice },

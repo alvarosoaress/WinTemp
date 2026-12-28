@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use monitor_core::cpu_ipc::{CpuIpcError, CpuReading};
+use monitor_core::i18n::{self, Language};
 use monitor_core::sensors::CpuClient;
 use monitor_core::ui_ipc::HelperStatus;
 use windows::Win32::Foundation::{
@@ -88,28 +89,11 @@ pub const SETUP_FLAG: &str = "--cpu-setup";
 /// Argumento que remove o auxiliar.
 pub const REMOVE_FLAG: &str = "--cpu-remove";
 
-/// Serviço instalado e iniciado com leitura publicada (status real vem do IPC).
-pub const EXIT_OK_INSTALL: i32 = 0;
-/// PawnIO ausente ou winget falhou.
-pub const EXIT_PAWNIO: i32 = 2;
-/// Falha ao copiar os arquivos do auxiliar.
-pub const EXIT_COPY: i32 = 3;
-/// Falha ao criar, atualizar ou iniciar o serviço.
-pub const EXIT_SERVICE: i32 = 4;
-/// Serviço iniciado, mas sem leitura válida publicada em 15 s.
-pub const EXIT_NO_READING: i32 = 5;
-/// Operação exige administrador.
-pub const EXIT_NOT_ADMIN: i32 = 6;
-/// Remoção concluída (serviço e pasta do auxiliar).
-pub const EXIT_OK_REMOVE: i32 = 10;
-/// Remoção parcial (serviço ou pasta não removidos).
-pub const EXIT_PARTIAL_REMOVE: i32 = 11;
-/// `ERROR_CANCELLED`: UAC recusado ou processo elevado cancelado.
-pub const EXIT_CANCELLED: i32 = 1223;
-/// O processo elevado excedeu o tempo limite de 240 s.
-pub const EXIT_ELEVATED_TIMEOUT: i32 = -1;
-/// Não foi possível iniciar o processo elevado (ShellExecuteExW falhou).
-pub const EXIT_LAUNCH_FAILED: i32 = -2;
+pub use monitor_core::i18n::{
+    EXIT_CANCELLED, EXIT_COPY, EXIT_ELEVATED_TIMEOUT, EXIT_LAUNCH_FAILED, EXIT_NO_READING,
+    EXIT_NOT_ADMIN, EXIT_OK_INSTALL, EXIT_OK_REMOVE, EXIT_PARTIAL_REMOVE, EXIT_PAWNIO,
+    EXIT_SERVICE,
+};
 
 /// Tempo máximo do winget.
 pub const WINGET_TIMEOUT: Duration = Duration::from_secs(180);
@@ -229,55 +213,21 @@ impl std::error::Error for SetupError {}
 /// O código `0` (instalação concluída) não carrega uma leitura: o coordenador
 /// relê o IPC antes de publicar `Active`/`UnsupportedCpu`. Aqui ele vira um
 /// `Error { code: 0 }` seguro, que nunca declara sucesso sem leitura publicada.
-pub fn exit_code_to_status(code: i32) -> HelperStatus {
+pub fn exit_code_to_status(code: i32, language: Language) -> HelperStatus {
     match code {
         EXIT_PAWNIO => HelperStatus::DriverMissing,
         EXIT_OK_REMOVE => HelperStatus::NotInstalled,
         EXIT_CANCELLED => HelperStatus::Cancelled,
         other => HelperStatus::Error {
             code: other,
-            message: exit_code_message(other),
+            message: exit_code_message(language, other),
         },
     }
 }
 
-/// Mensagem em pt-BR para um código de saída do auxiliar.
-pub fn exit_code_message(code: i32) -> String {
-    match code {
-        EXIT_OK_INSTALL => {
-            "O auxiliar de CPU foi instalado; a leitura da CPU ainda não foi verificada.".to_string()
-        }
-        EXIT_PAWNIO => "O driver PawnIO não foi encontrado. Instale o PawnIO e tente novamente.".to_string(),
-        EXIT_COPY => {
-            "Não foi possível copiar os arquivos do auxiliar de CPU. Verifique o espaço em disco e tente novamente."
-                .to_string()
-        }
-        EXIT_SERVICE => {
-            "Não foi possível criar ou iniciar o serviço MonitorDeBarraCpu. Reinicie o Windows e tente novamente."
-                .to_string()
-        }
-        EXIT_NO_READING => {
-            "O serviço foi iniciado, mas não publicou uma leitura válida da CPU. Reinicie o Windows e verifique."
-                .to_string()
-        }
-        EXIT_NOT_ADMIN => {
-            "Permissão de administrador necessária para instalar ou remover o auxiliar de CPU."
-                .to_string()
-        }
-        EXIT_OK_REMOVE => "Auxiliar de CPU removido.".to_string(),
-        EXIT_PARTIAL_REMOVE => {
-            "A remoção do auxiliar de CPU ficou incompleta. Reinicie o Windows e tente novamente."
-                .to_string()
-        }
-        EXIT_CANCELLED => "A operação foi cancelada.".to_string(),
-        EXIT_ELEVATED_TIMEOUT => {
-            "O auxiliar de CPU excedeu o tempo limite de 240 s.".to_string()
-        }
-        EXIT_LAUNCH_FAILED => {
-            "Não foi possível iniciar o processo elevado do auxiliar de CPU.".to_string()
-        }
-        other => format!("Falha no auxiliar de CPU (código {other})."),
-    }
+/// Mensagem para um código de saída do auxiliar no idioma escolhido.
+pub fn exit_code_message(language: Language, code: i32) -> String {
+    i18n::helper_exit_message(language, code)
 }
 
 /// Argumento de linha de comando que relança o app no modo elevado.
@@ -1356,32 +1306,37 @@ mod tests {
 
     #[test]
     fn exit_code_to_status_maps_all_documented_codes() {
-        assert_eq!(exit_code_to_status(2), HelperStatus::DriverMissing);
-        assert_eq!(exit_code_to_status(10), HelperStatus::NotInstalled);
-        assert_eq!(exit_code_to_status(1223), HelperStatus::Cancelled);
+        let en = Language::English;
+        assert_eq!(exit_code_to_status(2, en), HelperStatus::DriverMissing);
+        assert_eq!(exit_code_to_status(10, en), HelperStatus::NotInstalled);
+        assert_eq!(exit_code_to_status(1223, en), HelperStatus::Cancelled);
         for code in [3, 4, 5, 6, 11] {
-            match exit_code_to_status(code) {
+            match exit_code_to_status(code, en) {
                 HelperStatus::Error { code: got, message } => {
                     assert_eq!(got, code);
-                    assert_eq!(message, exit_code_message(code));
+                    assert_eq!(message, exit_code_message(en, code));
                     assert!(!message.is_empty());
                 }
                 other => panic!("código {code}: esperado Error, veio {other:?}"),
             }
         }
         // 0 não carrega leitura; nunca vira Active sem o IPC.
-        match exit_code_to_status(0) {
+        match exit_code_to_status(0, en) {
             HelperStatus::Error { code: 0, .. } => {}
             other => panic!("código 0 deveria ser Error sem leitura, veio {other:?}"),
         }
         for code in [-1, -2, 1, 99] {
             assert!(
-                matches!(exit_code_to_status(code), HelperStatus::Error { code: got, .. } if got == code)
+                matches!(exit_code_to_status(code, en), HelperStatus::Error { code: got, .. } if got == code)
             );
         }
-        assert!(exit_code_message(5).contains("Reinicie o Windows"));
-        assert!(exit_code_message(6).contains("administrador"));
-        assert!(exit_code_message(1223).contains("cancelada"));
+        assert!(exit_code_message(en, 5).contains("Restart Windows"));
+        assert!(exit_code_message(en, 6).contains("Administrator"));
+        assert!(exit_code_message(en, 1223).contains("cancelled"));
+        let pt = Language::PortugueseBrazil;
+        assert!(exit_code_message(pt, 5).contains("Reinicie o Windows"));
+        assert!(exit_code_message(pt, 6).contains("administrador"));
+        assert!(exit_code_message(pt, 1223).contains("cancelada"));
     }
 
     #[test]

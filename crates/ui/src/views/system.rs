@@ -3,13 +3,15 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, px, relative};
 use monitor_core::config::{
-    CpuIconChoice, FallbackIconMode, GpuIconChoice, IconConfig, MonitorChoice, Theme, TrayMode,
-    WeatherIconChoice,
+    CpuIconChoice, FallbackIconMode, GpuIconChoice, IconConfig, Language, MonitorChoice, Theme,
+    TrayMode, WeatherIconChoice,
 };
 use monitor_core::domain::{MonitorInfo, WeatherIcon, format_temp_full};
+use monitor_core::i18n::fill;
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
 use crate::assets::weather_icon_path;
+use crate::i18n::t;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
@@ -153,28 +155,32 @@ struct MonitorOption {
     command: UiCommand,
 }
 
-const MONITOR_ABSENT: &str =
-    "O monitor escolhido não está conectado; a faixa está no monitor principal.";
-const MONITOR_NO_TASKBAR: &str =
-    "O monitor escolhido não tem barra de tarefas; a faixa está no monitor principal.";
-
-fn monitor_problem(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Option<&'static str> {
+fn monitor_problem(
+    choice: &MonitorChoice,
+    monitors: &[MonitorInfo],
+    language: Language,
+) -> Option<&'static str> {
+    let s = t(language);
     let MonitorChoice::Specific { device } = choice else {
         return None;
     };
     match monitors.iter().find(|monitor| monitor.device == *device) {
-        None => Some(MONITOR_ABSENT),
-        Some(monitor) if !monitor.has_taskbar => Some(MONITOR_NO_TASKBAR),
+        None => Some(s.monitor_absent),
+        Some(monitor) if !monitor.has_taskbar => Some(s.monitor_no_taskbar),
         Some(_) => None,
     }
 }
 
-fn monitor_options(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Vec<MonitorOption> {
-    let problem = monitor_problem(choice, monitors).is_some();
+fn monitor_options(
+    choice: &MonitorChoice,
+    monitors: &[MonitorInfo],
+    language: Language,
+) -> Vec<MonitorOption> {
+    let problem = monitor_problem(choice, monitors, language).is_some();
     let mut options = Vec::with_capacity(monitors.len() + 1);
     options.push(MonitorOption {
         key: "primary".to_string(),
-        label: "Principal".to_string(),
+        label: t(language).system_primary.to_string(),
         selected: *choice == MonitorChoice::Primary || problem,
         command: UiCommand::SetMonitor {
             monitor: MonitorChoice::Primary,
@@ -209,22 +215,28 @@ struct IconOption {
     command: UiCommand,
 }
 
-fn gpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
+fn gpu_icon_options(icons: IconConfig, language: Language) -> Vec<IconOption> {
+    let s = t(language);
     [
-        ("card", "Placa", Some("icons/gpu.svg"), GpuIconChoice::Card),
+        (
+            "card",
+            s.icon_card,
+            Some("icons/gpu.svg"),
+            GpuIconChoice::Card,
+        ),
         (
             "fan",
-            "Ventoinha",
+            s.icon_fan,
             Some("icons/gpu-fan.svg"),
             GpuIconChoice::Fan,
         ),
         (
             "thermometer",
-            "Termômetro",
+            s.icon_thermometer,
             Some("icons/thermometer.svg"),
             GpuIconChoice::Thermometer,
         ),
-        ("none", "Nenhum", None, GpuIconChoice::None),
+        ("none", s.icon_none, None, GpuIconChoice::None),
     ]
     .into_iter()
     .map(|(key, label, icon_path, choice)| IconOption {
@@ -237,27 +249,28 @@ fn gpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
     .collect()
 }
 
-fn cpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
+fn cpu_icon_options(icons: IconConfig, language: Language) -> Vec<IconOption> {
+    let s = t(language);
     [
         (
             "processor",
-            "Processador",
+            s.icon_processor,
             Some("icons/cpu.svg"),
             CpuIconChoice::Processor,
         ),
         (
             "circuit",
-            "Circuito",
+            s.icon_circuit,
             Some("icons/cpu-circuit.svg"),
             CpuIconChoice::Circuit,
         ),
         (
             "thermometer",
-            "Termômetro",
+            s.icon_thermometer,
             Some("icons/thermometer.svg"),
             CpuIconChoice::Thermometer,
         ),
-        ("none", "Nenhum", None, CpuIconChoice::None),
+        ("none", s.icon_none, None, CpuIconChoice::None),
     ]
     .into_iter()
     .map(|(key, label, icon_path, choice)| IconOption {
@@ -270,15 +283,20 @@ fn cpu_icon_options(icons: IconConfig) -> Vec<IconOption> {
     .collect()
 }
 
-fn weather_icon_options(icons: IconConfig, weather: WeatherIcon) -> Vec<IconOption> {
+fn weather_icon_options(
+    icons: IconConfig,
+    weather: WeatherIcon,
+    language: Language,
+) -> Vec<IconOption> {
+    let s = t(language);
     [
         (
             "standard",
-            "Padrão",
+            s.icon_standard,
             Some(weather_icon_path(weather)),
             WeatherIconChoice::Standard,
         ),
-        ("none", "Nenhum", None, WeatherIconChoice::None),
+        ("none", s.icon_none, None, WeatherIconChoice::None),
     ]
     .into_iter()
     .map(|(key, label, icon_path, mode)| IconOption {
@@ -370,14 +388,17 @@ fn helper_section(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
-    let copy = helper_copy(&snapshot.helper);
+    let language = snapshot.config.language;
+    let s = t(language);
+    let copy = helper_copy(&snapshot.helper, language);
     let pending_helper = app.view.is_pending(&ControlKey::CpuHelper);
-    let helper_label = format!(
-        "Temperatura da CPU: {}. {}",
-        copy.temperature
-            .map(format_temp_full)
-            .unwrap_or_else(|| "Sem leitura".to_string()),
-        copy.message
+    let temperature_text = copy
+        .temperature
+        .map(format_temp_full)
+        .unwrap_or_else(|| s.reading_none.to_string());
+    let helper_label = fill(
+        s.helper_cpu_temp_a11y,
+        &[("temp", &temperature_text), ("message", &copy.message)],
     );
     let mut content = card(palette)
         .id("cpu-helper-card")
@@ -432,7 +453,7 @@ fn helper_section(
 
     match copy.action {
         HelperAction::Activate | HelperAction::Retry => {
-            let label = copy.action_label().unwrap_or("Tentar novamente");
+            let label = copy.action_label(language).unwrap_or(s.helper_action_retry);
             let focus = app.handle("cpu-helper-activate", cx);
             let button = button(
                 "cpu-helper-activate",
@@ -449,7 +470,9 @@ fn helper_section(
             content = content.child(div().flex().child(button));
         }
         HelperAction::Remove => {
-            let label = copy.action_label().unwrap_or("Remover auxiliar");
+            let label = copy
+                .action_label(language)
+                .unwrap_or(s.helper_action_remove);
             let focus = app.handle("cpu-helper-remove", cx);
             let remove_trigger = button(
                 "cpu-helper-remove",
@@ -475,8 +498,8 @@ fn helper_section(
                 let cancel_focus = app.handle("cpu-helper-cancel-remove", cx);
                 let confirm = button(
                     "cpu-helper-confirm-remove",
-                    "Remover",
-                    "Confirmar remoção do auxiliar de CPU",
+                    s.helper_remove,
+                    s.helper_confirm_remove_aria,
                     ButtonVariant::Danger,
                     ButtonSize::Large,
                     palette,
@@ -492,8 +515,8 @@ fn helper_section(
                 );
                 let cancel = button(
                     "cpu-helper-cancel-remove",
-                    "Cancelar",
-                    "Cancelar remoção do auxiliar de CPU",
+                    s.climate_cancel,
+                    s.helper_cancel_remove_aria,
                     ButtonVariant::Secondary,
                     ButtonSize::Large,
                     palette,
@@ -519,7 +542,7 @@ fn helper_section(
                             .text_size(px(13.0))
                             .line_height(px(18.0))
                             .text_color(palette.text)
-                            .child("Remover o auxiliar de CPU? O PawnIO permanece instalado."),
+                            .child(s.helper_confirm_remove_message),
                     )
                     .child(
                         div()
@@ -545,7 +568,7 @@ fn helper_section(
         let text = if link.label.to_lowercase().contains("pawnio") {
             link.label.clone()
         } else {
-            "Sobre o PawnIO".to_string()
+            s.helper_about_pawnio.to_string()
         };
         let link_el = link_button(
             key.clone(),
@@ -576,6 +599,8 @@ pub(crate) fn render(
     palette: &Palette,
     cx: &mut Context<PanelApp>,
 ) -> AnyElement {
+    let language = snapshot.config.language;
+    let s = t(language);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     // Aparência
@@ -583,7 +608,7 @@ pub(crate) fn render(
     let theme_options = vec![
         (
             "theme-light".to_string(),
-            "Claro".to_string(),
+            s.theme_light.to_string(),
             snapshot.config.theme == Theme::Light,
             UiCommand::SetTheme {
                 theme: Theme::Light,
@@ -591,13 +616,13 @@ pub(crate) fn render(
         ),
         (
             "theme-dark".to_string(),
-            "Escuro".to_string(),
+            s.theme_dark.to_string(),
             snapshot.config.theme == Theme::Dark,
             UiCommand::SetTheme { theme: Theme::Dark },
         ),
         (
             "theme-system".to_string(),
-            "Sistema".to_string(),
+            s.theme_system.to_string(),
             snapshot.config.theme == Theme::System,
             UiCommand::SetTheme {
                 theme: Theme::System,
@@ -609,11 +634,43 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Tema da janela",
-        "Aparência",
+        s.system_theme_label,
+        s.system_appearance,
         theme_options,
         theme_disabled,
         "theme",
+    );
+    let language_disabled = app.view.is_pending(&ControlKey::Language);
+    let language_options = Language::ALL
+        .iter()
+        .copied()
+        .map(|option| {
+            let label = match option {
+                Language::English => s.language_english,
+                Language::PortugueseBrazil => s.language_portuguese_brazil,
+            };
+            let key = match option {
+                Language::English => "language-en",
+                Language::PortugueseBrazil => "language-pt-br",
+            };
+            (
+                key.to_string(),
+                label.to_string(),
+                snapshot.config.language == option,
+                UiCommand::SetLanguage { language: option },
+            )
+        })
+        .collect();
+    let language_row = segmented_card_row(
+        app,
+        window,
+        palette,
+        cx,
+        s.language_label,
+        s.language_label,
+        language_options,
+        language_disabled,
+        "language",
     );
     sections.push(
         div()
@@ -621,8 +678,14 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Aparência", palette))
-            .child(card(palette).child(theme_row))
+            .child(section_title(s.system_appearance, palette))
+            .child(
+                card(palette)
+                    .gap(px(12.0))
+                    .child(theme_row)
+                    .child(div().h(px(1.0)).w_full().bg(palette.border))
+                    .child(language_row),
+            )
             .into_any_element(),
     );
 
@@ -633,9 +696,9 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Ícone da GPU",
-        "Ícone da GPU",
-        gpu_icon_options(snapshot.config.icons),
+        s.system_gpu_icon,
+        s.system_gpu_icon,
+        gpu_icon_options(snapshot.config.icons, language),
         gpu_icon_disabled,
         "gpu-icon",
     );
@@ -645,9 +708,9 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Ícone da CPU",
-        "Ícone da CPU",
-        cpu_icon_options(snapshot.config.icons),
+        s.system_cpu_icon,
+        s.system_cpu_icon,
+        cpu_icon_options(snapshot.config.icons, language),
         cpu_icon_disabled,
         "cpu-icon",
     );
@@ -657,9 +720,9 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Ícones do clima",
-        "Ícones do clima",
-        weather_icon_options(snapshot.config.icons, snapshot.weather.icon),
+        s.system_weather_icons,
+        s.system_weather_icons,
+        weather_icon_options(snapshot.config.icons, snapshot.weather.icon, language),
         weather_icon_disabled,
         "weather-icon",
     );
@@ -669,7 +732,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Ícones", palette))
+            .child(section_title(s.system_icons, palette))
             .child(
                 card(palette)
                     .gap(px(14.0))
@@ -678,10 +741,7 @@ pub(crate) fn render(
                     .child(cpu_icon_group)
                     .child(div().h(px(1.0)).w_full().bg(palette.border))
                     .child(weather_icon_group)
-                    .child(secondary(
-                        "A escolha vale para a barra, a prévia e os ícones da bandeja.",
-                        palette,
-                    )),
+                    .child(secondary(s.system_icons_note, palette)),
             )
             .into_any_element(),
     );
@@ -691,7 +751,7 @@ pub(crate) fn render(
     let startup_focus = app.handle("startup-switch", cx);
     let startup = switch(
         "startup-switch",
-        "Iniciar com o Windows",
+        s.startup_label,
         snapshot.startup_effective,
         palette,
         Some(&startup_focus),
@@ -707,14 +767,14 @@ pub(crate) fn render(
             },
             cx,
         )
-        .aria_description("Abre em segundo plano, sem janela.");
+        .aria_description(s.startup_desc);
     sections.push(
         div()
             .flex()
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Inicialização", palette))
+            .child(section_title(s.system_startup, palette))
             .child(
                 card(palette).child(
                     div()
@@ -736,9 +796,9 @@ pub(crate) fn render(
                                         .font_weight(FontWeight::MEDIUM)
                                         .line_height(px(20.0))
                                         .text_color(palette.text)
-                                        .child("Iniciar com o Windows"),
+                                        .child(s.startup_label),
                                 )
-                                .child(secondary("Abre em segundo plano, sem janela.", palette)),
+                                .child(secondary(s.startup_desc, palette)),
                         )
                         .child(startup),
                 ),
@@ -753,7 +813,7 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Temperatura da CPU", palette))
+            .child(section_title(s.cpu_temperature, palette))
             .child(helper_section(app, snapshot, window, palette, cx))
             .into_any_element(),
     );
@@ -761,7 +821,7 @@ pub(crate) fn render(
     // Posição dos indicadores
     let monitor_disabled = app.view.is_pending(&ControlKey::Monitor);
     let monitor_entries: Vec<(String, String, bool, UiCommand)> =
-        monitor_options(&snapshot.config.tray.monitor, &snapshot.monitors)
+        monitor_options(&snapshot.config.tray.monitor, &snapshot.monitors, language)
             .into_iter()
             .map(|option| (option.key, option.label, option.selected, option.command))
             .collect();
@@ -770,12 +830,13 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Monitor",
+        s.system_monitor,
         monitor_entries,
         monitor_disabled,
         "monitor",
     );
-    let monitor_problem = monitor_problem(&snapshot.config.tray.monitor, &snapshot.monitors);
+    let monitor_problem =
+        monitor_problem(&snapshot.config.tray.monitor, &snapshot.monitors, language);
     let mut monitor_section = div()
         .w_full()
         .flex()
@@ -788,7 +849,7 @@ pub(crate) fn render(
                 .font_weight(FontWeight::MEDIUM)
                 .line_height(px(20.0))
                 .text_color(palette.text)
-                .child("Monitor"),
+                .child(s.system_monitor),
         )
         .child(monitor_group);
     if let Some(problem) = monitor_problem {
@@ -799,7 +860,7 @@ pub(crate) fn render(
     let tray_options = vec![
         (
             "tray-taskbar".to_string(),
-            "Na barra de tarefas".to_string(),
+            s.system_tray_on_taskbar.to_string(),
             snapshot.config.tray.mode == TrayMode::TaskbarPreferred,
             UiCommand::SetTrayMode {
                 mode: TrayMode::TaskbarPreferred,
@@ -807,7 +868,7 @@ pub(crate) fn render(
         ),
         (
             "tray-only".to_string(),
-            "Ícones da bandeja".to_string(),
+            s.system_tray_tray_icons.to_string(),
             snapshot.config.tray.mode == TrayMode::TrayOnly,
             UiCommand::SetTrayMode {
                 mode: TrayMode::TrayOnly,
@@ -819,7 +880,7 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Posição dos indicadores",
+        s.system_position,
         tray_options,
         tray_disabled,
         "tray",
@@ -829,7 +890,7 @@ pub(crate) fn render(
     let fallback_options = vec![
         (
             "fallback-numeric".to_string(),
-            "Ícones numéricos".to_string(),
+            s.system_fallback_numeric.to_string(),
             snapshot.config.tray.fallback_icon_mode == FallbackIconMode::Numeric,
             UiCommand::SetFallbackIconMode {
                 mode: FallbackIconMode::Numeric,
@@ -837,7 +898,7 @@ pub(crate) fn render(
         ),
         (
             "fallback-single".to_string(),
-            "Ícone único".to_string(),
+            s.system_fallback_single.to_string(),
             snapshot.config.tray.fallback_icon_mode == FallbackIconMode::Single,
             UiCommand::SetFallbackIconMode {
                 mode: FallbackIconMode::Single,
@@ -849,7 +910,7 @@ pub(crate) fn render(
         window,
         palette,
         cx,
-        "Ícones de fallback",
+        s.system_fallback_icons,
         fallback_options,
         fallback_disabled,
         "fallback",
@@ -861,26 +922,24 @@ pub(crate) fn render(
             .flex_col()
             .w_full()
             .gap(px(8.0))
-            .child(section_title("Posição dos indicadores", palette))
+            .child(section_title(s.system_position, palette))
             .child(
                 card(palette)
                     .gap(px(12.0))
                     .child(monitor_section)
                     .child(div().h(px(1.0)).w_full().bg(palette.border))
                     .child(tray_group)
-                    .child(secondary(
-                        "Arraste a faixa na barra para mudar a posição; clique direito nela para redefinir.",
-                        palette,
-                    ))
+                    .child(secondary(s.system_position_note, palette))
                     .child(div().h(px(1.0)).w_full().bg(palette.border))
-                    .child(div().flex().flex_col().gap(px(6.0)).child(secondary(
-                        "Se a barra não tiver espaço:",
-                        palette,
-                    )).child(fallback_group))
-                    .child(secondary(
-                        "No Windows 11, os ícones novos ficam no menu ^ da bandeja até você mostrá-los nas configurações do Windows.",
-                        palette,
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(secondary(s.system_no_space, palette))
+                            .child(fallback_group),
+                    )
+                    .child(secondary(s.system_tray_note, palette)),
             )
             .into_any_element(),
     );
@@ -891,8 +950,8 @@ pub(crate) fn render(
     let privacy_focus = app.handle("privacy-toggle", cx);
     let logs_button = button(
         "open-logs",
-        "Abrir logs",
-        "Abrir logs",
+        s.system_open_logs,
+        s.system_open_logs,
         ButtonVariant::Ghost,
         ButtonSize::Small,
         palette,
@@ -904,8 +963,8 @@ pub(crate) fn render(
 
     let privacy_button = button(
         "privacy-toggle",
-        "Privacidade",
-        "Privacidade",
+        s.system_privacy,
+        s.system_privacy,
         ButtonVariant::Ghost,
         ButtonSize::Small,
         palette,
@@ -955,12 +1014,12 @@ pub(crate) fn render(
         );
 
     if app.show_privacy {
-        const PRIVACY_TEXT: &str = "O Monitor de Barra não coleta telemetria. A localização por IP só é consultada depois que você escolhe “Detectar por IP”, e o provedor vê seu IP; a localização é aproximada. O clima usa a Open-Meteo e a busca de cidades usa Open-Meteo Geocoding/GeoNames.";
+        let privacy_text = s.system_privacy_text;
         footer = footer.child(
             div()
                 .id("privacy-text")
                 .role(Role::Label)
-                .aria_label(PRIVACY_TEXT)
+                .aria_label(privacy_text)
                 .w_full()
                 .p(px(12.0))
                 .rounded(px(8.0))
@@ -971,7 +1030,7 @@ pub(crate) fn render(
                 .text_size(px(FONT_SIZE_SECONDARY))
                 .line_height(px(18.0))
                 .text_color(palette.text_secondary)
-                .child(PRIVACY_TEXT),
+                .child(privacy_text),
         );
     }
 
@@ -1034,7 +1093,7 @@ mod tests {
     #[test]
     fn gpu_icon_options_cover_approved_choices_and_selection() {
         let mut icons = IconConfig::default();
-        let options = gpu_icon_options(icons);
+        let options = gpu_icon_options(icons, Language::English);
         let summary: Vec<(&str, &str, Option<&str>)> = options
             .iter()
             .map(|option| (option.key, option.label, option.icon_path))
@@ -1042,10 +1101,10 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("card", "Placa", Some("icons/gpu.svg")),
-                ("fan", "Ventoinha", Some("icons/gpu-fan.svg")),
-                ("thermometer", "Termômetro", Some("icons/thermometer.svg")),
-                ("none", "Nenhum", None),
+                ("card", "Card", Some("icons/gpu.svg")),
+                ("fan", "Fan", Some("icons/gpu-fan.svg")),
+                ("thermometer", "Thermometer", Some("icons/thermometer.svg")),
+                ("none", "None", None),
             ]
         );
         assert_eq!(
@@ -1069,7 +1128,7 @@ mod tests {
         );
 
         icons.gpu = GpuIconChoice::Fan;
-        let options = gpu_icon_options(icons);
+        let options = gpu_icon_options(icons, Language::English);
         assert_eq!(
             options
                 .iter()
@@ -1082,7 +1141,7 @@ mod tests {
     #[test]
     fn cpu_icon_options_cover_approved_choices_and_selection() {
         let mut icons = IconConfig::default();
-        let options = cpu_icon_options(icons);
+        let options = cpu_icon_options(icons, Language::English);
         let summary: Vec<(&str, &str, Option<&str>)> = options
             .iter()
             .map(|option| (option.key, option.label, option.icon_path))
@@ -1090,10 +1149,10 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("processor", "Processador", Some("icons/cpu.svg")),
-                ("circuit", "Circuito", Some("icons/cpu-circuit.svg")),
-                ("thermometer", "Termômetro", Some("icons/thermometer.svg")),
-                ("none", "Nenhum", None),
+                ("processor", "Processor", Some("icons/cpu.svg")),
+                ("circuit", "Circuit", Some("icons/cpu-circuit.svg")),
+                ("thermometer", "Thermometer", Some("icons/thermometer.svg")),
+                ("none", "None", None),
             ]
         );
         assert_eq!(
@@ -1111,7 +1170,7 @@ mod tests {
         );
 
         icons.cpu = CpuIconChoice::Circuit;
-        let options = cpu_icon_options(icons);
+        let options = cpu_icon_options(icons, Language::English);
         assert_eq!(
             options
                 .iter()
@@ -1124,7 +1183,7 @@ mod tests {
     #[test]
     fn weather_icon_options_preview_current_condition_and_allow_none() {
         let mut icons = IconConfig::default();
-        let options = weather_icon_options(icons, WeatherIcon::Rain);
+        let options = weather_icon_options(icons, WeatherIcon::Rain, Language::English);
         let summary: Vec<(&str, &str, Option<&str>)> = options
             .iter()
             .map(|option| (option.key, option.label, option.icon_path))
@@ -1132,8 +1191,8 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("standard", "Padrão", Some("icons/rain.svg")),
-                ("none", "Nenhum", None),
+                ("standard", "Standard", Some("icons/rain.svg")),
+                ("none", "None", None),
             ]
         );
         assert_eq!(
@@ -1151,7 +1210,7 @@ mod tests {
         );
 
         icons.weather = WeatherIconChoice::None;
-        let options = weather_icon_options(icons, WeatherIcon::Rain);
+        let options = weather_icon_options(icons, WeatherIcon::Rain, Language::English);
         assert_eq!(
             options
                 .iter()
@@ -1181,13 +1240,13 @@ mod tests {
     #[test]
     fn monitor_options_lists_primary_and_detected_monitors() {
         let monitors = test_monitors();
-        let options = monitor_options(&MonitorChoice::Primary, &monitors);
+        let options = monitor_options(&MonitorChoice::Primary, &monitors, Language::English);
         assert_eq!(
             options,
             vec![
                 MonitorOption {
                     key: "primary".to_string(),
-                    label: "Principal".to_string(),
+                    label: "Primary".to_string(),
                     selected: true,
                     command: UiCommand::SetMonitor {
                         monitor: MonitorChoice::Primary,
@@ -1221,6 +1280,7 @@ mod tests {
                 device: r"\\.\DISPLAY2".to_string(),
             },
             &monitors,
+            Language::English,
         );
         assert_eq!(
             options
@@ -1235,6 +1295,7 @@ mod tests {
                 device: r"\\.\DISPLAY9".to_string(),
             },
             &monitors,
+            Language::English,
         );
         assert_eq!(
             options
@@ -1252,7 +1313,7 @@ mod tests {
         let choice = MonitorChoice::Specific {
             device: r"\\.\DISPLAY2".to_string(),
         };
-        let options = monitor_options(&choice, &monitors);
+        let options = monitor_options(&choice, &monitors, Language::English);
         assert_eq!(
             options
                 .iter()
@@ -1261,10 +1322,8 @@ mod tests {
             vec![true, false, false]
         );
         assert_eq!(
-            monitor_problem(&choice, &monitors),
-            Some(
-                "O monitor escolhido não tem barra de tarefas; a faixa está no monitor principal."
-            )
+            monitor_problem(&choice, &monitors, Language::English),
+            Some("The selected monitor has no taskbar; the strip is on the primary monitor.")
         );
     }
 
@@ -1275,8 +1334,8 @@ mod tests {
             device: r"\\.\DISPLAY9".to_string(),
         };
         assert_eq!(
-            monitor_problem(&absent, &monitors),
-            Some("O monitor escolhido não está conectado; a faixa está no monitor principal.")
+            monitor_problem(&absent, &monitors, Language::English),
+            Some("The selected monitor is not connected; the strip is on the primary monitor.")
         );
         assert_eq!(
             monitor_problem(
@@ -1284,9 +1343,13 @@ mod tests {
                     device: r"\\.\DISPLAY2".to_string(),
                 },
                 &monitors,
+                Language::English,
             ),
             None
         );
-        assert_eq!(monitor_problem(&MonitorChoice::Primary, &monitors), None);
+        assert_eq!(
+            monitor_problem(&MonitorChoice::Primary, &monitors, Language::English),
+            None
+        );
     }
 }

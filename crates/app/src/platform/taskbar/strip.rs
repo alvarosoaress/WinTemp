@@ -6,6 +6,8 @@
 //! As mensagens de mouse são repassadas para `host.rs`, que é dono do estado; aqui ficam
 //! só os invólucros Win32. Nenhuma chamada síncrona vai para janelas do Explorer.
 
+use monitor_core::config::Language;
+use monitor_core::i18n::strings;
 use windows::Win32::Foundation::{
     COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
     SIZE, WPARAM,
@@ -41,13 +43,11 @@ pub const MENU_REFRESH_NOW: usize = 2;
 pub const MENU_QUIT: usize = 3;
 /// Identificador do item "Redefinir posição" no menu de contexto.
 pub const MENU_RESET_POSITION: usize = 4;
-/// Rótulos dos itens do menu, na ordem dos identificadores.
-pub const MENU_LABELS: [&str; 4] = [
-    "Abrir configurações",
-    "Atualizar agora",
-    "Sair",
-    "Redefinir posição",
-];
+/// Rótulos dos itens do menu, na ordem dos identificadores, no idioma escolhido.
+pub fn menu_labels(language: Language) -> [&'static str; 4] {
+    let t = strings(language);
+    [t.open_settings, t.refresh_now, t.exit, t.reset_position]
+}
 
 /// Converte o identificador escolhido no menu nativo no evento do backend.
 pub fn menu_event(id: usize) -> Option<TaskbarEvent> {
@@ -274,14 +274,15 @@ pub fn update_layered(
 /// Bloqueia em `TrackPopupMenuEx` (laço modal do Windows, que continua despachando
 /// mensagens para as janelas desta thread). Quem chama não pode manter empréstimo
 /// mutável do estado enquanto espera.
-pub fn show_context_menu(owner: HWND) -> Option<TaskbarEvent> {
+pub fn show_context_menu(owner: HWND, language: Language) -> Option<TaskbarEvent> {
+    let labels = menu_labels(language);
     unsafe {
         let menu: HMENU = CreatePopupMenu().ok()?;
-        append_item(menu, MF_STRING, MENU_OPEN_SETTINGS, MENU_LABELS[0]);
-        append_item(menu, MF_STRING, MENU_REFRESH_NOW, MENU_LABELS[1]);
+        append_item(menu, MF_STRING, MENU_OPEN_SETTINGS, labels[0]);
+        append_item(menu, MF_STRING, MENU_REFRESH_NOW, labels[1]);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_RESET_POSITION, MENU_LABELS[3]);
-        append_item(menu, MF_STRING, MENU_QUIT, MENU_LABELS[2]);
+        append_item(menu, MF_STRING, MENU_RESET_POSITION, labels[3]);
+        append_item(menu, MF_STRING, MENU_QUIT, labels[2]);
 
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
@@ -354,13 +355,17 @@ mod tests {
     }
 
     #[test]
-    fn menu_labels_match_plan_in_pt_br() {
+    fn menu_labels_follow_language() {
         assert_eq!(MENU_OPEN_SETTINGS, 1);
         assert_eq!(MENU_REFRESH_NOW, 2);
         assert_eq!(MENU_QUIT, 3);
         assert_eq!(MENU_RESET_POSITION, 4);
         assert_eq!(
-            MENU_LABELS,
+            menu_labels(Language::English),
+            ["Open settings", "Refresh now", "Exit", "Reset position"]
+        );
+        assert_eq!(
+            menu_labels(Language::PortugueseBrazil),
             [
                 "Abrir configurações",
                 "Atualizar agora",

@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 use std::ptr::without_provenance;
 
-use monitor_core::config::{Config, FallbackIconMode, TrayMode};
+use monitor_core::config::{Config, FallbackIconMode, Language, TrayMode};
 use monitor_core::domain::{
     IndicatorKind, IndicatorState, IndicatorView, PlacementMode, UNAVAILABLE_TEXT,
 };
+use monitor_core::i18n::strings;
 use monitor_core::ui_ipc::{AppSnapshot, PanelTab};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -146,11 +147,11 @@ pub fn truncate_tooltip(text: &str) -> String {
     result
 }
 
-fn label_for(kind: IndicatorKind) -> &'static str {
+fn label_for(kind: IndicatorKind, language: Language) -> &'static str {
     match kind {
         IndicatorKind::Gpu => "GPU",
         IndicatorKind::Cpu => "CPU",
-        IndicatorKind::Weather => "Clima",
+        IndicatorKind::Weather => strings(language).weather,
     }
 }
 
@@ -170,8 +171,8 @@ fn full_value_text(view: &IndicatorView) -> String {
 }
 
 /// Dica de um ícone numérico: valor completo quando há leitura; `—` e motivo quando não.
-pub fn numeric_tooltip(view: &IndicatorView) -> String {
-    let label = label_for(view.kind);
+pub fn numeric_tooltip(view: &IndicatorView, language: Language) -> String {
+    let label = label_for(view.kind, language);
     let detail = view.detail.trim();
     let raw = if is_available(view.state) {
         let full = full_value_text(view);
@@ -206,11 +207,11 @@ pub fn numeric_tooltip(view: &IndicatorView) -> String {
 /// Indicadores fora de `Ok` mantêm o estado/motivo (ex.: `CPU — · Auxiliar não
 /// instalado`, clima `Desatualizado`/`Muito desatualizado`) em vez de mostrar só o
 /// número como se fosse leitura atual.
-pub fn summary_tooltip(views: &[&IndicatorView]) -> String {
+pub fn summary_tooltip(views: &[&IndicatorView], language: Language) -> String {
     let parts: Vec<String> = views
         .iter()
         .map(|view| {
-            let label = label_for(view.kind);
+            let label = label_for(view.kind, language);
             let text = view.text.trim();
             let value = if text.is_empty() {
                 UNAVAILABLE_TEXT
@@ -276,7 +277,7 @@ pub fn reconcile_plan(
             icons: vec![TrayIconSpec {
                 id: TrayIconId::Single,
                 kind: TrayIconKind::Single,
-                tooltip: summary_tooltip(&visible),
+                tooltip: summary_tooltip(&visible, config.language),
             }],
         },
         FallbackIconMode::Numeric => TrayPlan {
@@ -285,7 +286,7 @@ pub fn reconcile_plan(
                 .map(|view| TrayIconSpec {
                     id: TrayIconId::from_indicator(view.kind),
                     kind: TrayIconKind::Numeric(view.kind),
-                    tooltip: numeric_tooltip(view),
+                    tooltip: numeric_tooltip(view, config.language),
                 })
                 .collect(),
         },
@@ -298,11 +299,13 @@ pub fn menu_entries(
     gpu_visible: bool,
     cpu_visible: bool,
     weather_visible: bool,
+    language: Language,
 ) -> Vec<TrayMenuEntry> {
+    let t = strings(language);
     vec![
         TrayMenuEntry::Item {
             id: MENU_ID_OPEN,
-            label: "Abrir configurações",
+            label: t.open_settings,
             checked: None,
         },
         TrayMenuEntry::Item {
@@ -317,18 +320,18 @@ pub fn menu_entries(
         },
         TrayMenuEntry::Item {
             id: MENU_ID_CLIMA,
-            label: "Clima",
+            label: t.weather,
             checked: Some(weather_visible),
         },
         TrayMenuEntry::Separator,
         TrayMenuEntry::Item {
             id: MENU_ID_REFRESH,
-            label: "Atualizar agora",
+            label: t.refresh_now,
             checked: None,
         },
         TrayMenuEntry::Item {
             id: MENU_ID_EXIT,
-            label: "Sair",
+            label: t.exit,
             checked: None,
         },
     ]
@@ -370,6 +373,7 @@ pub struct TrayMenu {
     gpu_visible: bool,
     cpu_visible: bool,
     weather_visible: bool,
+    language: Language,
 }
 
 impl TrayMenu {
@@ -378,7 +382,12 @@ impl TrayMenu {
     }
 
     pub fn entries(&self) -> Vec<TrayMenuEntry> {
-        menu_entries(self.gpu_visible, self.cpu_visible, self.weather_visible)
+        menu_entries(
+            self.gpu_visible,
+            self.cpu_visible,
+            self.weather_visible,
+            self.language,
+        )
     }
 
     pub fn command_for(&self, chosen: usize) -> Option<TrayCommand> {
@@ -470,6 +479,7 @@ pub struct Tray {
     gpu_visible: bool,
     cpu_visible: bool,
     weather_visible: bool,
+    language: Language,
 }
 
 impl Tray {
@@ -481,6 +491,7 @@ impl Tray {
             gpu_visible: true,
             cpu_visible: true,
             weather_visible: true,
+            language: Language::default(),
         }
     }
 
@@ -579,6 +590,7 @@ impl Tray {
             .config
             .indicators
             .is_visible(IndicatorKind::Weather);
+        self.language = snapshot.config.language;
 
         let plan = reconcile_plan(
             &snapshot.config,
@@ -670,6 +682,7 @@ impl Tray {
                 gpu_visible: self.gpu_visible,
                 cpu_visible: self.cpu_visible,
                 weather_visible: self.weather_visible,
+                language: self.language,
             }),
             _ => TrayCallback::None,
         }
@@ -737,7 +750,7 @@ mod tests {
                 kind,
                 icon: IconKind::Weather(monitor_core::domain::WeatherIcon::ClearDay),
                 text: "28°".to_string(),
-                detail: "Céu limpo · 28 °C".to_string(),
+                detail: "Clear sky · 28 °C".to_string(),
                 state: IndicatorState::Ok,
             },
         }
@@ -802,7 +815,7 @@ mod tests {
             ]
         );
         assert_eq!(uids(&plan), vec![4, 2]);
-        assert_eq!(plan.icons[0].tooltip, "Clima: Céu limpo · 28 °C");
+        assert_eq!(plan.icons[0].tooltip, "Weather: Clear sky · 28 °C");
         assert_eq!(plan.icons[1].tooltip, "GPU 45 °C");
 
         // Sem filtro manual na fatia: a visibilidade vem do config.
@@ -827,7 +840,7 @@ mod tests {
         assert_eq!(ids(&plan), vec![TrayIconId::Single]);
         assert_eq!(uids(&plan), vec![5]);
         assert_eq!(kinds(&plan), vec![TrayIconKind::Single]);
-        assert_eq!(plan.icons[0].tooltip, "GPU 45° · CPU 52° · Clima 28°");
+        assert_eq!(plan.icons[0].tooltip, "GPU 45° · CPU 52° · Weather 28°");
     }
 
     #[test]
@@ -918,29 +931,38 @@ mod tests {
     fn numeric_tooltip_marks_unavailable_and_respects_120_chars() {
         let mut cpu = view(IndicatorKind::Cpu);
         cpu.text = "—".to_string();
-        cpu.detail = "Auxiliar não instalado".to_string();
+        cpu.detail = "Helper not installed".to_string();
         cpu.state = IndicatorState::Unavailable;
-        let tooltip = numeric_tooltip(&cpu);
+        let tooltip = numeric_tooltip(&cpu, Language::English);
         assert!(tooltip.contains("—"), "{tooltip}");
         assert!(tooltip.starts_with("CPU"), "{tooltip}");
         assert!(tooltip.chars().count() <= TOOLTIP_MAX_CHARS);
-        assert_eq!(numeric_tooltip(&view(IndicatorKind::Gpu)), "GPU 45 °C");
-        assert_eq!(numeric_tooltip(&view(IndicatorKind::Cpu)), "CPU 52 °C");
         assert_eq!(
-            numeric_tooltip(&view(IndicatorKind::Weather)),
-            "Clima: Céu limpo · 28 °C"
+            numeric_tooltip(&view(IndicatorKind::Gpu), Language::English),
+            "GPU 45 °C"
+        );
+        assert_eq!(
+            numeric_tooltip(&view(IndicatorKind::Cpu), Language::English),
+            "CPU 52 °C"
+        );
+        assert_eq!(
+            numeric_tooltip(&view(IndicatorKind::Weather), Language::English),
+            "Weather: Clear sky · 28 °C"
         );
 
         let mut loading = view(IndicatorKind::Gpu);
         loading.text = "—".to_string();
-        loading.detail = "Aguardando leitura".to_string();
+        loading.detail = "Waiting for reading".to_string();
         loading.state = IndicatorState::Loading;
-        assert_eq!(numeric_tooltip(&loading), "GPU — · Aguardando leitura");
+        assert_eq!(
+            numeric_tooltip(&loading, Language::English),
+            "GPU — · Waiting for reading"
+        );
 
         // Dica longa é truncada em 120 caracteres, terminando em reticências.
         let mut long = view(IndicatorKind::Weather);
         long.detail = "x".repeat(300);
-        let tooltip = numeric_tooltip(&long);
+        let tooltip = numeric_tooltip(&long, Language::English);
         assert_eq!(tooltip.chars().count(), TOOLTIP_MAX_CHARS);
         assert!(tooltip.ends_with('…'));
         assert_eq!(truncate_tooltip("curta"), "curta");
@@ -1002,51 +1024,66 @@ mod tests {
             attribution: WEATHER_ATTRIBUTION,
         };
         let stale_view = weather_indicator(
-            &weather_ready(Some(&place), &weather, 1_700_000_000, Freshness::Stale),
+            &weather_ready(
+                Language::English,
+                Some(&place),
+                &weather,
+                1_700_000_000,
+                Freshness::Stale,
+            ),
             monitor_core::config::IconConfig::default(),
+            Language::English,
         );
-        let stale_tip = numeric_tooltip(&stale_view);
-        assert!(stale_tip.starts_with("Clima:"), "{stale_tip}");
-        assert!(stale_tip.contains("Desatualizado"), "{stale_tip}");
-        assert!(!stale_tip.contains("Muito desatualizado"), "{stale_tip}");
-        assert!(stale_tip.contains("Atualizado às 19:13"), "{stale_tip}");
+        let stale_tip = numeric_tooltip(&stale_view, Language::English);
+        assert!(stale_tip.starts_with("Weather:"), "{stale_tip}");
+        assert!(stale_tip.contains("Stale"), "{stale_tip}");
+        assert!(!stale_tip.contains("Very stale"), "{stale_tip}");
+        assert!(stale_tip.contains("Updated at 19:13"), "{stale_tip}");
         assert!(stale_tip.chars().count() <= TOOLTIP_MAX_CHARS);
 
         let very_old_view = weather_indicator(
-            &weather_ready(Some(&place), &weather, 1_700_000_000, Freshness::VeryOld),
+            &weather_ready(
+                Language::English,
+                Some(&place),
+                &weather,
+                1_700_000_000,
+                Freshness::VeryOld,
+            ),
             monitor_core::config::IconConfig::default(),
+            Language::English,
         );
-        let very_old_tip = numeric_tooltip(&very_old_view);
-        assert!(
-            very_old_tip.contains("Muito desatualizado"),
-            "{very_old_tip}"
-        );
-        assert!(
-            very_old_tip.contains("Atualizado às 19:13"),
-            "{very_old_tip}"
-        );
+        let very_old_tip = numeric_tooltip(&very_old_view, Language::English);
+        assert!(very_old_tip.contains("Very stale"), "{very_old_tip}");
+        assert!(very_old_tip.contains("Updated at 19:13"), "{very_old_tip}");
 
         // Resumo do ícone único: clima velho e CPU indisponível mantêm estado/detalhe.
         let mut cpu = view(IndicatorKind::Cpu);
         cpu.text = "—".to_string();
-        cpu.detail = "Auxiliar não instalado".to_string();
+        cpu.detail = "Helper not installed".to_string();
         cpu.state = IndicatorState::Unavailable;
-        let summary = summary_tooltip(&[&stale_view, &cpu]);
-        assert!(summary.contains("Clima:"), "{summary}");
-        assert!(summary.contains("Desatualizado"), "{summary}");
+        let summary = summary_tooltip(&[&stale_view, &cpu], Language::English);
+        assert!(summary.contains("Weather:"), "{summary}");
+        assert!(summary.contains("Stale"), "{summary}");
         assert!(
-            summary.contains("CPU — · Auxiliar não instalado"),
+            summary.contains("CPU — · Helper not installed"),
             "{summary}"
         );
         assert!(summary.chars().count() <= TOOLTIP_MAX_CHARS);
 
-        let summary_old = summary_tooltip(&[&very_old_view, &cpu]);
-        assert!(summary_old.contains("Muito desatualizado"), "{summary_old}");
+        let summary_old = summary_tooltip(&[&very_old_view, &cpu], Language::English);
+        assert!(summary_old.contains("Very stale"), "{summary_old}");
 
         // Todos OK continuam no formato compacto documentado.
         let ok = all_views();
         let refs: Vec<&IndicatorView> = ok.iter().collect();
-        assert_eq!(summary_tooltip(&refs), "GPU 45° · CPU 52° · Clima 28°");
+        assert_eq!(
+            summary_tooltip(&refs, Language::English),
+            "GPU 45° · CPU 52° · Weather 28°"
+        );
+        assert_eq!(
+            summary_tooltip(&refs, Language::PortugueseBrazil),
+            "GPU 45° · CPU 52° · Clima 28°"
+        );
     }
 
     #[test]
@@ -1075,13 +1112,13 @@ mod tests {
 
     #[test]
     fn menu_entries_follow_plan_and_check_state() {
-        let entries = menu_entries(true, false, true);
+        let entries = menu_entries(true, false, true, Language::English);
         assert_eq!(
             entries,
             vec![
                 TrayMenuEntry::Item {
                     id: MENU_ID_OPEN,
-                    label: "Abrir configurações",
+                    label: "Open settings",
                     checked: None,
                 },
                 TrayMenuEntry::Item {
@@ -1096,23 +1133,23 @@ mod tests {
                 },
                 TrayMenuEntry::Item {
                     id: MENU_ID_CLIMA,
-                    label: "Clima",
+                    label: "Weather",
                     checked: Some(true),
                 },
                 TrayMenuEntry::Separator,
                 TrayMenuEntry::Item {
                     id: MENU_ID_REFRESH,
-                    label: "Atualizar agora",
+                    label: "Refresh now",
                     checked: None,
                 },
                 TrayMenuEntry::Item {
                     id: MENU_ID_EXIT,
-                    label: "Sair",
+                    label: "Exit",
                     checked: None,
                 },
             ]
         );
-        let entries = menu_entries(false, true, false);
+        let entries = menu_entries(false, true, false, Language::English);
         assert_eq!(
             entries[1],
             TrayMenuEntry::Item {
@@ -1133,8 +1170,25 @@ mod tests {
             entries[3],
             TrayMenuEntry::Item {
                 id: MENU_ID_CLIMA,
-                label: "Clima",
+                label: "Weather",
                 checked: Some(false),
+            }
+        );
+        let pt_br = menu_entries(true, false, true, Language::PortugueseBrazil);
+        assert_eq!(
+            pt_br[0].clone(),
+            TrayMenuEntry::Item {
+                id: MENU_ID_OPEN,
+                label: "Abrir configurações",
+                checked: None,
+            }
+        );
+        assert_eq!(
+            pt_br[3].clone(),
+            TrayMenuEntry::Item {
+                id: MENU_ID_CLIMA,
+                label: "Clima",
+                checked: Some(true),
             }
         );
     }
@@ -1225,6 +1279,7 @@ mod tests {
             gpu_visible: true,
             cpu_visible: false,
             weather_visible: true,
+            language: Language::English,
         };
         let entries = menu.entries();
         assert_eq!(
