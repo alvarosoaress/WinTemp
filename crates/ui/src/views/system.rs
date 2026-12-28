@@ -153,22 +153,39 @@ struct MonitorOption {
     command: UiCommand,
 }
 
+const MONITOR_ABSENT: &str =
+    "O monitor escolhido não está conectado; a faixa está no monitor principal.";
+const MONITOR_NO_TASKBAR: &str =
+    "O monitor escolhido não tem barra de tarefas; a faixa está no monitor principal.";
+
+fn monitor_problem(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Option<&'static str> {
+    let MonitorChoice::Specific { device } = choice else {
+        return None;
+    };
+    match monitors.iter().find(|monitor| monitor.device == *device) {
+        None => Some(MONITOR_ABSENT),
+        Some(monitor) if !monitor.has_taskbar => Some(MONITOR_NO_TASKBAR),
+        Some(_) => None,
+    }
+}
+
 fn monitor_options(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Vec<MonitorOption> {
-    let missing = monitor_missing(choice, monitors);
+    let problem = monitor_problem(choice, monitors).is_some();
     let mut options = Vec::with_capacity(monitors.len() + 1);
     options.push(MonitorOption {
         key: "primary".to_string(),
         label: "Principal".to_string(),
-        selected: *choice == MonitorChoice::Primary || missing,
+        selected: *choice == MonitorChoice::Primary || problem,
         command: UiCommand::SetMonitor {
             monitor: MonitorChoice::Primary,
         },
     });
     for (index, monitor) in monitors.iter().enumerate() {
-        let selected = matches!(
-            choice,
-            MonitorChoice::Specific { device } if *device == monitor.device
-        );
+        let selected = !problem
+            && matches!(
+                choice,
+                MonitorChoice::Specific { device } if *device == monitor.device
+            );
         options.push(MonitorOption {
             key: format!("device-{index}"),
             label: monitor.label.clone(),
@@ -181,15 +198,6 @@ fn monitor_options(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> Vec<Moni
         });
     }
     options
-}
-
-fn monitor_missing(choice: &MonitorChoice, monitors: &[MonitorInfo]) -> bool {
-    match choice {
-        MonitorChoice::Primary => false,
-        MonitorChoice::Specific { device } => {
-            !monitors.iter().any(|monitor| monitor.device == *device)
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -767,7 +775,25 @@ pub(crate) fn render(
         monitor_disabled,
         "monitor",
     );
-    let monitor_is_missing = monitor_missing(&snapshot.config.tray.monitor, &snapshot.monitors);
+    let monitor_problem = monitor_problem(&snapshot.config.tray.monitor, &snapshot.monitors);
+    let mut monitor_section = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_FAMILY)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(20.0))
+                .text_color(palette.text)
+                .child("Monitor"),
+        )
+        .child(monitor_group);
+    if let Some(problem) = monitor_problem {
+        monitor_section = monitor_section.child(secondary(problem, palette));
+    }
 
     let tray_disabled = app.view.is_pending(&ControlKey::TrayMode);
     let tray_options = vec![
@@ -839,29 +865,7 @@ pub(crate) fn render(
             .child(
                 card(palette)
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .font_family(FONT_FAMILY)
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .line_height(px(20.0))
-                                    .text_color(palette.text)
-                                    .child("Monitor"),
-                            )
-                            .child(monitor_group)
-                            .when(monitor_is_missing, |group| {
-                                group.child(secondary(
-                                    "O monitor escolhido não está conectado; a faixa está no monitor principal.",
-                                    palette,
-                                ))
-                            }),
-                    )
+                    .child(monitor_section)
                     .child(div().h(px(1.0)).w_full().bg(palette.border))
                     .child(tray_group)
                     .child(secondary(
@@ -1163,11 +1167,13 @@ mod tests {
                 device: r"\\.\DISPLAY1".to_string(),
                 label: "Monitor 1 · 2560×1440 (principal)".to_string(),
                 primary: true,
+                has_taskbar: true,
             },
             MonitorInfo {
                 device: r"\\.\DISPLAY2".to_string(),
                 label: "Monitor 2 · 1920×1080".to_string(),
                 primary: false,
+                has_taskbar: true,
             },
         ]
     }
@@ -1240,20 +1246,47 @@ mod tests {
     }
 
     #[test]
-    fn monitor_missing_flags_absent_specific_monitor() {
+    fn monitor_options_selects_primary_when_saved_monitor_has_no_taskbar() {
+        let mut monitors = test_monitors();
+        monitors[1].has_taskbar = false;
+        let choice = MonitorChoice::Specific {
+            device: r"\\.\DISPLAY2".to_string(),
+        };
+        let options = monitor_options(&choice, &monitors);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.selected)
+                .collect::<Vec<_>>(),
+            vec![true, false, false]
+        );
+        assert_eq!(
+            monitor_problem(&choice, &monitors),
+            Some(
+                "O monitor escolhido não tem barra de tarefas; a faixa está no monitor principal."
+            )
+        );
+    }
+
+    #[test]
+    fn monitor_problem_flags_absent_specific_monitor() {
         let monitors = test_monitors();
-        assert!(monitor_missing(
-            &MonitorChoice::Specific {
-                device: r"\\.\DISPLAY9".to_string(),
-            },
-            &monitors,
-        ));
-        assert!(!monitor_missing(
-            &MonitorChoice::Specific {
-                device: r"\\.\DISPLAY2".to_string(),
-            },
-            &monitors,
-        ));
-        assert!(!monitor_missing(&MonitorChoice::Primary, &monitors));
+        let absent = MonitorChoice::Specific {
+            device: r"\\.\DISPLAY9".to_string(),
+        };
+        assert_eq!(
+            monitor_problem(&absent, &monitors),
+            Some("O monitor escolhido não está conectado; a faixa está no monitor principal.")
+        );
+        assert_eq!(
+            monitor_problem(
+                &MonitorChoice::Specific {
+                    device: r"\\.\DISPLAY2".to_string(),
+                },
+                &monitors,
+            ),
+            None
+        );
+        assert_eq!(monitor_problem(&MonitorChoice::Primary, &monitors), None);
     }
 }

@@ -542,6 +542,7 @@ mod tests {
             device: device.to_string(),
             label: format!("Monitor para {device}"),
             primary,
+            has_taskbar: true,
         }
     }
 

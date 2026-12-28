@@ -101,6 +101,9 @@ pub struct MonitorInfo {
     pub device: String,
     pub label: String,
     pub primary: bool,
+    /// `true` quando existe uma janela de barra de tarefas neste monitor.
+    #[serde(default)]
+    pub has_taskbar: bool,
 }
 
 /// Modo de colocação da faixa na barra de tarefas.
@@ -664,14 +667,23 @@ mod tests {
             device: "\\\\.\\DISPLAY1".to_string(),
             label: "Monitor 1 · 2560×1440 (principal)".to_string(),
             primary: true,
+            has_taskbar: true,
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["device"], "\\\\.\\DISPLAY1");
         assert_eq!(value["label"], "Monitor 1 · 2560×1440 (principal)");
         assert_eq!(value["primary"], true);
+        assert_eq!(value["has_taskbar"], true);
         let json = serde_json::to_string(&info).unwrap();
         let back: MonitorInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info);
+        let legacy: MonitorInfo = serde_json::from_value(serde_json::json!({
+            "device": "\\\\.\\DISPLAY2",
+            "label": "Monitor 2 · 1920×1080",
+            "primary": false,
+        }))
+        .unwrap();
+        assert!(!legacy.has_taskbar);
     }
 
     #[test]

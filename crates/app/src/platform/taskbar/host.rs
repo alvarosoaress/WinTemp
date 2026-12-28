@@ -655,10 +655,7 @@ fn host_thread(
     let snapshots: Arc<Mutex<Option<GeometrySnapshot>>> = Arc::new(Mutex::new(None));
     let sink_snapshots = Arc::clone(&snapshots);
     let initial_target = monitor::resolve_taskbar(&MonitorChoice::Primary);
-    let initial_taskbar = initial_target
-        .as_ref()
-        .map(|target| target.hwnd)
-        .or_else(strip::find_taskbar);
+    let initial_taskbar = initial_target.as_ref().map(|target| target.hwnd);
     let target_device = initial_target.map(|target| target.device);
     let state = HostState {
         host,
@@ -1426,7 +1423,14 @@ impl HostState {
     fn on_display_change(&mut self) {
         self.measured = None;
         self.dirty = true;
+        if let Ok(mut slot) = self.snapshots.lock() {
+            *slot = None;
+        }
+        self.last_geometry = None;
         self.validate_taskbar_and_strip();
+        if let Some(probe) = &self.probe {
+            probe.wake();
+        }
         if !self.power.suspended {
             let now = self.now_ms();
             self.evaluate(now);
@@ -1495,10 +1499,7 @@ impl HostState {
 
     fn on_taskbar_created(&mut self) {
         let target = monitor::resolve_taskbar(&self.placement_settings.monitor);
-        let taskbar = target
-            .as_ref()
-            .map(|target| target.hwnd)
-            .or_else(strip::find_taskbar);
+        let taskbar = target.as_ref().map(|target| target.hwnd);
         let device = target.map(|target| target.device);
         self.adopt_taskbar(taskbar, device);
     }

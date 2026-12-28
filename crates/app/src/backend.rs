@@ -1106,9 +1106,10 @@ impl Coordinator {
         if old_tray_only != new_tray_only {
             ports.taskbar_set_tray_only(new_tray_only);
         }
-        if old.tray.monitor != self.config.tray.monitor
-            || old.tray.positions != self.config.tray.positions
-        {
+        // Posições só mudam pelo arrasto/reset no host, que já aplicou localmente antes de
+        // avisar; empurrar posições de um save antigo depois de outro arrasto faria a faixa
+        // voltar. Troca de monitor envia a configuração mais recente inteira.
+        if old.tray.monitor != self.config.tray.monitor {
             ports.taskbar_set_placement((&self.config.tray).into());
         }
     }
@@ -1508,6 +1509,7 @@ mod tests {
             device: device.to_string(),
             label: format!("Monitor {} · 1920×1080", if primary { 1 } else { 2 }),
             primary,
+            has_taskbar: true,
         }
     }
 
@@ -1543,9 +1545,15 @@ mod tests {
 
     #[test]
     fn set_monitor_command_saves_and_pushes_placement() {
-        let (mut coordinator, _clock, mut ports) = setup(Config::default());
+        let mut config = Config::default();
+        config
+            .tray
+            .positions
+            .insert("\\\\.\\DISPLAY2".to_string(), 180);
+        let (mut coordinator, _clock, mut ports) = setup(config);
         let rx = connect(&mut coordinator, &mut ports, 1);
         let _ = recv(&rx);
+        let placements_before = ports.taskbar_placements.len();
 
         let chosen = MonitorChoice::Specific {
             device: "\\\\.\\DISPLAY2".to_string(),
@@ -1577,13 +1585,13 @@ mod tests {
         };
         assert_eq!(id, 5);
         assert_eq!(result, Ok(UiValue::None));
+        assert_eq!(ports.taskbar_placements.len(), placements_before + 1);
+        let placement = ports.taskbar_placements.last().expect("colocação enviada");
+        assert_eq!(placement.monitor, chosen);
         assert_eq!(
-            ports
-                .taskbar_placements
-                .last()
-                .expect("colocação enviada")
-                .monitor,
-            chosen
+            placement.positions.get("\\\\.\\DISPLAY2"),
+            Some(&180),
+            "troca de monitor envia a configuração mais recente com posições"
         );
     }
 
@@ -1615,6 +1623,7 @@ mod tests {
         let (mut coordinator, _clock, mut ports) = setup(Config::default());
         let rx = connect(&mut coordinator, &mut ports, 1);
         let _ = recv(&rx);
+        let placements_before = ports.taskbar_placements.len();
 
         coordinator.handle_event(
             BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
@@ -1639,13 +1648,9 @@ mod tests {
             Some(&240)
         );
         assert_eq!(
-            ports
-                .taskbar_placements
-                .last()
-                .expect("colocação enviada")
-                .positions
-                .get("\\\\.\\DISPLAY2"),
-            Some(&240)
+            ports.taskbar_placements.len(),
+            placements_before,
+            "posição já aplicada pelo host não gera nova colocação"
         );
         let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
             panic!("esperado Snapshot");
@@ -1672,6 +1677,7 @@ mod tests {
         let (mut coordinator, _clock, mut ports) = setup(config);
         let rx = connect(&mut coordinator, &mut ports, 1);
         let _ = recv(&rx);
+        let placements_before = ports.taskbar_placements.len();
 
         coordinator.handle_event(
             BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
@@ -1703,13 +1709,9 @@ mod tests {
             Some(&0)
         );
         assert_eq!(
-            ports
-                .taskbar_placements
-                .last()
-                .expect("colocação enviada")
-                .positions
-                .get("\\\\.\\DISPLAY2"),
-            Some(&0)
+            ports.taskbar_placements.len(),
+            placements_before,
+            "posição já aplicada pelo host não gera nova colocação"
         );
     }
 
@@ -1738,6 +1740,7 @@ mod tests {
         let (mut coordinator, _clock, mut ports) = setup(Config::default());
         let rx = connect(&mut coordinator, &mut ports, 1);
         let _ = recv(&rx);
+        let placements_before = ports.taskbar_placements.clone();
 
         coordinator.handle_event(
             BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
@@ -1785,10 +1788,20 @@ mod tests {
             },
             &mut ports,
         );
-        let _ = recv(&rx); // Snapshot
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
         assert_eq!(
             coordinator.config.tray.positions.get("\\\\.\\DISPLAY2"),
             Some(&240)
+        );
+        assert_eq!(
+            snapshot.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&240)
+        );
+        assert_eq!(
+            ports.taskbar_placements, placements_before,
+            "SaveResult antigo (240) não pode empurrar posição para o host"
         );
         assert_eq!(ports.saves.len(), 2, "primeiro ok libera o segundo save");
         assert_eq!(
@@ -1816,13 +1829,8 @@ mod tests {
             Some(&120)
         );
         assert_eq!(
-            ports
-                .taskbar_placements
-                .last()
-                .expect("colocação enviada")
-                .positions
-                .get("\\\\.\\DISPLAY2"),
-            Some(&120)
+            ports.taskbar_placements, placements_before,
+            "nenhum SaveResult de PositionChanged pode empurrar posição antiga"
         );
     }
 

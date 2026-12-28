@@ -745,11 +745,13 @@ mod tests {
                 device: "\\\\.\\DISPLAY1".to_string(),
                 label: "Monitor 1 · 1920×1080 (principal)".to_string(),
                 primary: true,
+                has_taskbar: true,
             },
             crate::domain::MonitorInfo {
                 device: "\\\\.\\DISPLAY2".to_string(),
                 label: "Monitor 2 · 2560×1440".to_string(),
                 primary: false,
+                has_taskbar: true,
             },
         ];
         let mut with_monitors = snapshot.clone();

@@ -49,6 +49,11 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
             LPARAM(&mut monitors as *mut Vec<MonitorInfo> as isize),
         );
     }
+    let taskbars: Vec<String> = taskbar_candidates()
+        .into_iter()
+        .map(|(_, device)| device)
+        .collect();
+    mark_taskbars(&mut monitors, &taskbars);
     monitors.sort_by_key(|monitor| {
         (
             monitor_number(&monitor.device).unwrap_or(u32::MAX),
@@ -58,12 +63,33 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     monitors
 }
 
+/// Marca em cada monitor se há barra de tarefas no seu dispositivo.
+///
+/// Lista vazia de barras (enumeração transitória do Windows) mantém todos como tendo
+/// barra, por proteção; fora isso vale a presença exata do dispositivo.
+fn mark_taskbars(monitors: &mut [MonitorInfo], taskbars: &[String]) {
+    if taskbars.is_empty() {
+        for monitor in monitors.iter_mut() {
+            monitor.has_taskbar = true;
+        }
+        return;
+    }
+    for monitor in monitors.iter_mut() {
+        monitor.has_taskbar = taskbars.iter().any(|device| device == &monitor.device);
+    }
+}
+
 /// Devolve o primeiro HWND candidato cujo dispositivo é `target_device`.
 pub fn pick_taskbar(target_device: &str, candidates: &[(isize, String)]) -> Option<isize> {
     candidates
         .iter()
         .find(|(_, device)| device == target_device)
         .map(|(taskbar, _)| *taskbar)
+}
+
+/// HWND candidato do dispositivo resolvido (`None` sem dispositivo ou sem candidato).
+fn pick_for_device(target_device: Option<&str>, candidates: &[(isize, String)]) -> Option<isize> {
+    target_device.and_then(|device| pick_taskbar(device, candidates))
 }
 
 /// Dispositivo do monitor que contém a janela da barra de tarefas.
@@ -90,13 +116,13 @@ pub struct TaskbarTarget {
 /// Resolve a barra de tarefas do monitor escolhido, com fallback para a barra principal.
 pub fn resolve_taskbar(choice: &MonitorChoice) -> Option<TaskbarTarget> {
     let monitors = enumerate_monitors();
-    let device = resolve_monitor_device(choice, &monitors)?;
+    let device = resolve_monitor_device(choice, &monitors);
     let candidates = taskbar_candidates();
-    let hwnd = match pick_taskbar(&device, &candidates) {
+    let hwnd = match pick_for_device(device.as_deref(), &candidates) {
         Some(raw) => HWND(raw as *mut c_void),
         None => strip::find_taskbar()?,
     };
-    let device = taskbar_device(hwnd).unwrap_or(device);
+    let device = taskbar_device(hwnd).or(device).unwrap_or_default();
     Some(TaskbarTarget { hwnd, device })
 }
 
@@ -125,6 +151,7 @@ unsafe extern "system" fn monitor_proc(
             device,
             label,
             primary,
+            has_taskbar: false,
         });
     }
     BOOL(1)
@@ -201,5 +228,44 @@ mod tests {
         assert_eq!(pick_taskbar("\\\\.\\DISPLAY2", &candidates), Some(20));
         assert_eq!(pick_taskbar("\\\\.\\DISPLAY3", &candidates), None);
         assert_eq!(pick_taskbar("\\\\.\\DISPLAY1", &[]), None);
+    }
+
+    fn monitor(device: &str) -> MonitorInfo {
+        MonitorInfo {
+            device: device.to_owned(),
+            label: device.to_owned(),
+            primary: device.ends_with('1'),
+            has_taskbar: false,
+        }
+    }
+
+    #[test]
+    fn mark_taskbars_uses_exact_device_membership() {
+        let mut monitors = vec![monitor("\\\\.\\DISPLAY1"), monitor("\\\\.\\DISPLAY2")];
+        let taskbars = vec!["\\\\.\\DISPLAY1".to_owned()];
+        mark_taskbars(&mut monitors, &taskbars);
+        assert!(monitors[0].has_taskbar);
+        assert!(!monitors[1].has_taskbar);
+    }
+
+    #[test]
+    fn mark_taskbars_keeps_all_monitors_when_enumeration_returns_none() {
+        let mut monitors = vec![monitor("\\\\.\\DISPLAY1"), monitor("\\\\.\\DISPLAY2")];
+        mark_taskbars(&mut monitors, &[]);
+        assert!(monitors.iter().all(|monitor| monitor.has_taskbar));
+    }
+
+    #[test]
+    fn pick_for_device_requires_resolved_device_and_matching_candidate() {
+        let candidates = [
+            (10, "\\\\.\\DISPLAY1".to_owned()),
+            (20, "\\\\.\\DISPLAY2".to_owned()),
+        ];
+        assert_eq!(
+            pick_for_device(Some("\\\\.\\DISPLAY2"), &candidates),
+            Some(20)
+        );
+        assert_eq!(pick_for_device(Some("\\\\.\\DISPLAY9"), &candidates), None);
+        assert_eq!(pick_for_device(None, &candidates), None);
     }
 }
