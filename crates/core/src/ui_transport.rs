@@ -1,6 +1,6 @@
 //! Transporte do painel por named pipe do usuário atual.
 //!
-//! O servidor escuta em `\\.\pipe\MonitorDeBarra.Ui.v1.<SID>` com SDDL restrito a
+//! O servidor escuta em `\\.\pipe\WinTemp.Ui.v1.<SID>` com SDDL restrito a
 //! `SYSTEM` e ao usuário atual, `PIPE_REJECT_REMOTE_CLIENTS`, uma instância por vez e
 //! buffers de 64 KiB. Cada conexão usa I/O overlapped internamente para permitir
 //! timeout de aceitação sem bloquear a thread para sempre.
@@ -46,7 +46,7 @@ mod imp {
     use crate::ui_ipc::{self, FrameError};
 
     const PIPE_PREFIX: &str = r"\\.\pipe\";
-    const DEFAULT_PIPE_NAME: &str = "MonitorDeBarra.Ui.v1";
+    const DEFAULT_PIPE_NAME: &str = "WinTemp.Ui.v1";
     const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 
     /// Falhas do transporte por named pipe.
@@ -552,7 +552,7 @@ mod tests {
     };
 
     fn unique_name(label: &str) -> String {
-        format!("MonitorDeBarra.Test.{}.{label}", process::id())
+        format!("WinTemp.Test.{}.{label}", process::id())
     }
 
     fn handshake_client(name: String) -> thread::JoinHandle<()> {
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn default_pipe_name_uses_current_user_sid() {
         let name = default_pipe_name().expect("default pipe name");
-        let prefix = r"\\.\pipe\MonitorDeBarra.Ui.v1.S-1-";
+        let prefix = r"\\.\pipe\WinTemp.Ui.v1.S-1-";
         assert!(name.starts_with(prefix), "{name}");
     }
 }

@@ -1,4 +1,4 @@
-# Testes e verificação — Monitor de Barra
+# Testes e verificação — WinTemp
 
 Este arquivo reúne o que foi verificado de fato na v0.1.0, os comandos e resultados, as
 limitações conhecidas e a matriz do que ficou pendente de autorização ou de ambiente. Nada
@@ -15,7 +15,7 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 | Rust | 1.101.0 (`rustc 1.101.0 (4fe83d837 2026-12-22)`), fixado em `rust-toolchain.toml` |
 | Windows SDK | 10.0.26100.0; `fxc.exe` fora do `PATH`, em `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe` |
 | Painel | `gpui` e `gpui_platform` 0.3.0 oficiais (`=0.3.0`) |
-| Build validada | v0.1.0, branch `feat/monitor-de-barra-v1` em `b732526` + correção de desempenho (D2D software + UIA em cache) + rodada final de correções pré-merge (ver abaixo) |
+| Build validada | v0.1.0, branch `feat/WinTemp-v1` em `b732526` + correção de desempenho (D2D software + UIA em cache) + rodada final de correções pré-merge (ver abaixo) |
 
 ## Validação final (Tarefa 14, 28/12/2026)
 
@@ -23,12 +23,12 @@ na coluna “Pendente” foi aprovado ou simulado como sucesso.
 
 | Comando | Resultado |
 |---|---|
-| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `monitor-de-barra.exe` 2.282.496 B, `monitor-de-barra-ui.exe` 15.208.960 B, `monitor-cputemp.exe` 233.984 B |
+| `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` | **PASS**. Localizou `fxc.exe` no Windows Kits, exportou `GPUI_FXC_PATH`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e `cargo build --release --workspace` passaram; `WinTemp.exe` 2.282.496 B, `WinTemp-ui.exe` 15.208.960 B, `WinTemp-cputemp.exe` 233.984 B |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0, sem avisos) |
 | `cargo test --workspace` | **377 passaram, 4 ignorados, 0 falharam** (após a rodada final de correções): `monitor-core` lib 94 + 1 ignorado (`gpu_live_probe`); `sensors_service` 23; `winhttp_local` 7; `monitor-cputemp` 16; `monitor-de-barra` lib 217; bin 0; `probe_live` 1 ignorado; `taskbar_live` 2 ignorados; `monitor-de-barra-ui` lib 20; bin 0; doc-tests 0 |
 | `cargo tree -p monitor-de-barra-ui -e normal \| Select-String "gpui\|gpui_platform\|gpui-pre\|gpui-component"` | Somente `gpui v0.3.0`, `gpui-macros v0.3.0`, `gpui_platform v0.3.0`, `gpui_platform_windows v0.3.0`, `gpui_renderer_d3d11 v0.3.0`, `gpui_scheduler v0.3.0`, `gpui_shared_string v0.3.0`, `gpui_sum_tree v0.3.0`, `gpui_util v0.3.0`, `gpui_http_client v0.3.0`, `gpui_refineable`/`gpui_derive_refineable v0.3.0`; nenhum `gpui-pre` ou `gpui-component` |
-| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/monitor-de-barra-v0.1.0-win-x64.zip` regerado com os novos executáveis, docs e `licenses/` (539 arquivos de licença de 291 crates de terceiros: 12 textos canônicos + `INDEX.md` = 13 arquivos na raiz, 516 arquivos originais e 10 `NOTICE.txt`), **559 entradas** no total; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `licenses/`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais na seção “Empacotamento final” abaixo |
+| `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | **PASS**. Zip `dist/WinTemp-v0.1.0-win-x64.zip` regerado com os novos executáveis, docs e `licenses/` (539 arquivos de licença de 291 crates de terceiros: 12 textos canônicos + `INDEX.md` = 13 arquivos na raiz, 516 arquivos originais e 10 `NOTICE.txt`), **559 entradas** no total; os três executáveis na raiz, `pawnio/` com módulos, `COPYING`, `NOTICE.md`, `licenses/`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `docs/PRIVACY.md`, `docs/UNINSTALL.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERF.md` e `docs/screenshots/*.png` (5). Tamanho e SHA-256 finais na seção “Empacotamento final” abaixo |
 | `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1` | **PASS** (20/20 checks; ver abaixo) |
 
 O `cargo tree -p monitor-de-barra-ui --depth 1 -e normal` confirmou apenas dependências
@@ -45,8 +45,8 @@ docs/screenshots/panel-dark.png  docs/screenshots/panel-light.png
 docs/screenshots/strip.png       docs/screenshots/system.png
 docs/UNINSTALL.md                docs/ARCHITECTURE.md
 docs/TESTING.md                  docs/PERF.md
-LICENSE                          monitor-cputemp.exe
-monitor-de-barra.exe             monitor-de-barra-ui.exe
+LICENSE                          WinTemp-cputemp.exe
+WinTemp.exe             WinTemp-ui.exe
 pawnio/AMDFamily17.bin           pawnio/COPYING
 pawnio/IntelMSR.bin              pawnio/NOTICE.md
 README.md                        THIRD-PARTY-NOTICES.md
@@ -59,7 +59,7 @@ licenses/crates/...              291 pastas (516 arquivos originais + 10 NOTICE.
 
 ### Smoke final (`scripts/smoke.ps1`)
 
-Modo fake (`MONITOR_DE_BARRA_FAKE=1`), pasta de configuração temporária removida ao fim,
+Modo fake (`WINTEMP_FAKE=1`), pasta de configuração temporária removida ao fim,
 nenhum UAC/winget/SCM/registro real/Explorer. Resultado: **PASS, 20/20 checks**.
 
 - Início `--hidden`: janela de controle encontrada; núcleo vivo (privados ~9,9 MB no
@@ -67,7 +67,7 @@ nenhum UAC/winget/SCM/registro real/Explorer. Resultado: **PASS, 20/20 checks**.
 - `inspect-taskbar.ps1`: exit 0, `found=true`, `visible=true`, `parent_ok=true`,
   `rect=1970,1400..2204,1432`, `tray_rect` em 2206, `buttons_right=1611`,
   `overlaps_batteryhub=false`; a faixa está 2 px à esquerda da bandeja e não cruza botões.
-- `monitor-de-barra-ui.exe` em repouso: 0 processos.
+- `WinTemp-ui.exe` em repouso: 0 processos.
 - Abertura pela segunda instância: 1 painel com janela visível; fechamento via
   `CloseMainWindow`/`WM_CLOSE`: UI sumiu em 792,4 ms (limite 3 s), 0 UI remanescente,
   núcleo vivo, privados do núcleo 9,285 MB antes → 8,262 MB depois (delta −1,02 MB).
@@ -204,38 +204,38 @@ no fim desta rodada (números nesta página):
     workspace alinhado a 1.101; PRIVACY/ARCHITECTURE/README/design atualizados.
 
 `scripts/build.ps1` → PASS (377 testes passaram, 4 ignorados; release:
-`monitor-de-barra.exe` 2.282.496 B, `monitor-de-barra-ui.exe` 15.208.960 B,
-`monitor-cputemp.exe` 233.984 B). `scripts/smoke.ps1` → PASS 20/20 (núcleo 8,438 MB no
+`WinTemp.exe` 2.282.496 B, `WinTemp-ui.exe` 15.208.960 B,
+`WinTemp-cputemp.exe` 233.984 B). `scripts/smoke.ps1` → PASS 20/20 (núcleo 8,438 MB no
 boot, delta de fechamento +0,011 MB; UI some em 62,8 ms; job object em 0,3 ms).
 `scripts/package.ps1` → PASS (559 entradas). Testes ao vivo repetidos (abaixo).
 
 ### Verificações adicionais no build release final
 
-- **Modo real, sem fake, config temporária vazia** (`monitor-de-barra.exe --hidden`):
+- **Modo real, sem fake, config temporária vazia** (`WinTemp.exe --hidden`):
   `inspect-taskbar.ps1` saiu 0 com `found/visible/parent_ok=true`,
   `rect=1983,1400..2204,1432`, `tray_rect.left=2206`, `buttons_right=1611`,
   `overlaps_batteryhub=false`. A segunda instância abriu o painel na aba **Clima**
-  (primeira execução), título “Monitor de Barra”; a árvore UIA mostrou “Clima” e “Agora.
+  (primeira execução), título “WinTemp”; a árvore UIA mostrou “Clima” e “Agora.
   Localização não definida, -. Sem leitura.”. `CloseMainWindow` encerrou a UI em 36 ms;
   `WM_CLOSE` na janela de controle encerrou o núcleo em 48 ms. A pasta de configuração
   estava **vazia** antes de qualquer salvamento: sem localização, nenhum cache ou
   chamada de rede foi criado.
 - **20 ciclos de abrir/fechar** no build release com a UI completa (fake, config
-  temporária): 20 PIDs distintos de `monitor-de-barra-ui.exe`, mesmo PID do núcleo em
+  temporária): 20 PIDs distintos de `WinTemp-ui.exe`, mesmo PID do núcleo em
   todos, 0 UI remanescente após cada fechamento; abertura mín. 293,8 ms, média 320,7 ms,
   máx. 368,3 ms; fechamento mín. 40,7 ms, média 74,6 ms, máx. 385,9 ms.
   `--hidden` e `--autostart` como segunda instância saíram com código 0 sem abrir painel
   (0 UI). Saída graciosa do núcleo em 34 ms, 0 UI restante.
 - **CLI sem elevação (release, config temporária):**
-  `monitor-cputemp.exe --once` → `ERRO driver PawnIO ausente: dispositivo
+  `WinTemp-cputemp.exe --once` → `ERRO driver PawnIO ausente: dispositivo
   \\?\GLOBALROOT\Device\PawnIO não encontrado; instale o PawnIO ou execute --once como
-  administrador`, código 1. `monitor-de-barra.exe --cpu-setup` e `--cpu-remove` → código 6
+  administrador`, código 1. `WinTemp.exe --cpu-setup` e `--cpu-remove` → código 6
   cada; `logs\setup.log` só com `unix=… mode=install/remove event=start`, `stage=checking`,
   `error=not_admin`, `event=exit code=6`; 0 processos residuais. Nada foi instalado.
-- **Estado do sistema após a validação:** `HKCU\...\Run\MonitorDeBarra` ausente,
-  `StartupApproved\Run\MonitorDeBarra` ausente, serviço `MonitorDeBarraCpu` inexistente
-  (`sc query` → 1060), dispositivo PawnIO ausente, `%ProgramFiles%\Monitor de Barra`
-  ausente, 0 processos `monitor-de-barra`/`monitor-de-barra-ui`/`monitor-cputemp`.
+- **Estado do sistema após a validação:** `HKCU\...\Run\WinTemp` ausente,
+  `StartupApproved\Run\WinTemp` ausente, serviço `WinTempCpu` inexistente
+  (`sc query` → 1060), dispositivo PawnIO ausente, `%ProgramFiles%\WinTemp`
+  ausente, 0 processos `WinTemp`/`WinTemp-ui`/`WinTemp-cputemp`.
 
 ### Testes ao vivo (ignorados) — executados em 28/12/2026
 
@@ -338,7 +338,7 @@ visível não foi exercitado ao vivo.
 
 ### Revisão visual e capturas
 
-Execução com dados falsos (`MONITOR_DE_BARRA_FAKE=1` e config temporária), painel aberto
+Execução com dados falsos (`WINTEMP_FAKE=1` e config temporária), painel aberto
 pela segunda instância. Capturas finais em `docs/screenshots/` (600×680 DIP, `PrintWindow`
 com fallback de região em `scripts/capture-window.ps1`; ponteiro fora da janela):
 
@@ -383,8 +383,8 @@ e atribuições.
 
 ### Ciclo de vida, foco e minimização forçada
 
-- Botão Fechar e Esc: `monitor-de-barra-ui.exe` encerra; o núcleo permanece.
-- Segunda instância com o painel aberto: continua apenas 1 `monitor-de-barra-ui.exe`; o
+- Botão Fechar e Esc: `WinTemp-ui.exe` encerra; o núcleo permanece.
+- Segunda instância com o painel aberto: continua apenas 1 `WinTemp-ui.exe`; o
   evento `Focus` traz a janela existente para primeiro plano.
 - Matar o principal com o painel aberto: a UI recebe desconexão do pipe e sai; o job object
   também a encerra (Tarefa 2 e smoke/validação final).
@@ -420,7 +420,7 @@ acentos usam `EntityInputHandler` (UTF-16, seleção marcada,
 automatizada, então **não houve verificação auditiva do Narrador**; a evidência objetiva
 foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba:
 
-- Janela `ControlType.Window`, nome “Monitor de Barra”; botão “Fechar”
+- Janela `ControlType.Window`, nome “WinTemp”; botão “Fechar”
   (`titlebar-close`).
 - `TabList` (“Seções”) com `TabItem` “Painel” (`tab-panel`), “Clima” (`tab-climate`),
   “Sistema” (`tab-system`), `Selected=True/False` acompanhando a aba ativa; conteúdo em
@@ -464,10 +464,10 @@ foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba
   `location.type = "ip"`. No build final, com config temporária e localização `unset`, a
   pasta permaneceu vazia antes de qualquer salvamento.
 - Início com o Windows (registro real, Tarefa 12): ligar gravou
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MonitorDeBarra =
-  "C:\...\target\debug\monitor-de-barra.exe --autostart"` e o snapshot confirmou o switch
-  com “Salvo”; desligar removeu tanto `Run\MonitorDeBarra` quanto
-  `StartupApproved\Run\MonitorDeBarra` (conferido com `reg query`; ausentes ao fim).
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinTemp =
+  "C:\...\target\debug\WinTemp.exe --autostart"` e o snapshot confirmou o switch
+  com “Salvo”; desligar removeu tanto `Run\WinTemp` quanto
+  `StartupApproved\Run\WinTemp` (conferido com `reg query`; ausentes ao fim).
 - “Abrir logs” criou `logs` e respondeu sem erro; “Privacidade” exibiu o texto inline.
 - TextInput real: colagem de “São Paulo” com acentos, Ctrl+A/C/X/V, setas, Home/End/
   Delete/Backspace; “Nenhuma cidade encontrada.” apareceu para “ao paul”.
@@ -480,7 +480,7 @@ foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba
   hover e clique esquerdo em segmento (`HoverChanged`, `SegmentClicked(Cpu)`); clique
   direito abriu o menu nativo (“Abrir configurações”, “Atualizar agora”, separador, “Sair”)
   e Esc fechou; o clique em um item do menu não foi acionado ao vivo (mapeamento testado).
-  Após matar o demo: `found=false`, exit 1 e nenhuma janela `MonitorDeBarra.*` órfã.
+  Após matar o demo: `found=false`, exit 1 e nenhuma janela `WinTemp.*` órfã.
 - **Captura visual da faixa:** recorte real da barra em `docs/screenshots/strip.png`
   (tema escuro, modo fake, dados da Tarefa 11). O tema claro real da barra não foi
   capturado (alternar `SystemUsesLightTheme` alteraria o Windows do usuário sem
@@ -496,7 +496,7 @@ foi obtida com `UIAutomationClient` (`AutomationElement.FromHandle`) aba por aba
   3 botões numéricos no overflow (“Clima: Céu limpo · 28 °C”, “CPU 52 °C”, “GPU 45 °C”),
   1 botão único com dica “GPU 45° · CPU 52° · Clima 28°” e ícone principal na faixa
   visível; após `WM_CLOSE`, 0 ícones remanescentes e 0 processos. Registro real
-  (`HKCU\...\Run\MonitorDeBarra`) permaneceu ausente durante todos os casos fake.
+  (`HKCU\...\Run\WinTemp`) permaneceu ausente durante todos os casos fake.
 - **Tema e foco:** `SystemUsesLightTheme=0` (barra escura) na máquina; troca de tema do
   painel verificada; troca de tema do Windows ao vivo não testada.
 - **Menus/itens:** abrir/fechar menu nativo da bandeja e da faixa verificado; o clique
@@ -540,10 +540,10 @@ como sucesso; depende de autorização explícita do usuário.
 
 ### Caminho real não elevado (Tarefa 13 em debug; repetido na Tarefa 14 em release)
 
-`monitor-de-barra.exe --cpu-setup` e `--cpu-remove` com config temporária e sessão sem
+`WinTemp.exe --cpu-setup` e `--cpu-remove` com config temporária e sessão sem
 privilégio retornaram `6`, sem criar janela, bandeja, painel ou processo residual, e
 gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` e
-`code=6`. Nada tocou PawnIO, `winget`, SCM ou `%ProgramFiles%`. `monitor-cputemp.exe
+`code=6`. Nada tocou PawnIO, `winget`, SCM ou `%ProgramFiles%`. `WinTemp-cputemp.exe
 --once` sem elevação terminou com código 1 e a mensagem de driver PawnIO ausente.
 
 ## Segurança de UAC e do sistema
@@ -552,13 +552,13 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
   instalação/remoção elevada, criação de serviço, instalação de driver ou cópia para
   `%ProgramFiles%` foi executada.
 - Os fluxos elevados reais (`Ativar leitura da CPU`, `Remover auxiliar`, `winget`,
-  Serviço `MonitorDeBarraCpu`, `monitor-cputemp.exe --once` elevado) usam fakes nos testes
+  Serviço `WinTempCpu`, `WinTemp-cputemp.exe --once` elevado) usam fakes nos testes
   e só serão executados com o usuário presente e autorização explícita.
 - A CLI `--cpu-setup`/`--cpu-remove` não elevada foi executada de propósito como teste
   negativo: retorna 6 antes de qualquer efeito.
-- O registro real `HKCU\...\Run\MonitorDeBarra` foi ligado e desligado pela UI apenas na
+- O registro real `HKCU\...\Run\WinTemp` foi ligado e desligado pela UI apenas na
   Tarefa 12 (com verificação de remoção ao final). Na Tarefa 14, smoke, medições e
-  validações rodaram com `MONITOR_DE_BARRA_FAKE=1` ou com o caminho real sem salvar
+  validações rodaram com `WINTEMP_FAKE=1` ou com o caminho real sem salvar
   (`--hidden`, config temporária vazia); `Run` e `StartupApproved` permaneceram ausentes.
 - O Explorer não foi reiniciado; nenhuma chave de tema ou configuração do Windows foi
   alterada.
@@ -568,7 +568,7 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 - `scripts/collect-licenses.ps1` → `LICENSES OK: 291 crates, 516 arquivos copiados` (+10
   `NOTICE.txt` para crates sem arquivo no pacote publicado; 12 textos canônicos +
   `licenses/INDEX.md` = 13 arquivos na raiz; 539 arquivos em `licenses/`).
-- `scripts/package.ps1` → **PASS**: `dist/monitor-de-barra-v0.1.0-win-x64.zip`, **559
+- `scripts/package.ps1` → **PASS**: `dist/WinTemp-v0.1.0-win-x64.zip`, **559
   entradas** (20 entradas originais + 539 de `licenses/`), três executáveis na raiz,
   `pawnio/`, `licenses/` e docs atualizados.
 - Tamanho final do zip: **7.840.542 bytes**.
@@ -581,8 +581,8 @@ gravaram em `logs\setup.log` apenas `mode`, `stage=checking`, `error=not_admin` 
 
 | Item | Situação | Observação |
 |---|---|---|
-| UAC real: instalar auxiliar | **Pendente** de autorização explícita | Clicar “Ativar leitura da CPU”, aceitar UAC, confirmar PawnIO via `winget`, serviço `MonitorDeBarraCpu` e UI passando por “Instalando…” até ativo |
-| UAC real: `monitor-cputemp.exe --once` elevado e ±2 °C | **Pendente** | Comparar com Windows/HWiNFO/BatteryHub; confirmar atualização a cada 5 s na faixa |
+| UAC real: instalar auxiliar | **Pendente** de autorização explícita | Clicar “Ativar leitura da CPU”, aceitar UAC, confirmar PawnIO via `winget`, serviço `WinTempCpu` e UI passando por “Instalando…” até ativo |
+| UAC real: `WinTemp-cputemp.exe --once` elevado e ±2 °C | **Pendente** | Comparar com Windows/HWiNFO/BatteryHub; confirmar atualização a cada 5 s na faixa |
 | UAC real: cancelar e remover | **Pendente** | Cancelar UAC → “A instalação foi cancelada.”; remover → serviço e pasta do auxiliar somem, PawnIO permanece, UI volta a “Ativar leitura da CPU” |
 | Reinício do Explorer (`TaskbarCreated`) | **Pendente** | Exige autorização; caminho implementado e compilado, não disparado ao vivo |
 | Windows 10 22H2 | **Pendente** | Sem VM/PC real; fallback existe, faixa não prometida |

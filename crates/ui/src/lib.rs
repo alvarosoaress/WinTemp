@@ -1,4 +1,4 @@
-//! Painel de configurações do Monitor de Barra em GPUI 0.3.0.
+//! Painel de configurações do WinTemp em GPUI 0.3.0.
 
 pub mod assets;
 pub mod i18n;

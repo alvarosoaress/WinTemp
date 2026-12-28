@@ -1,6 +1,6 @@
-# Monta o pacote portatil do Monitor de Barra:
+# Monta o pacote portatil do WinTemp:
 #   dist\stage\  (conteudo extraido)
-#   dist\monitor-de-barra-v<versao>-win-x64.zip
+#   dist\WinTemp-v<versao>-win-x64.zip
 #
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 # Requer o build release (rode scripts/build.ps1 antes). O zip inclui os tres
@@ -30,12 +30,12 @@ $version = $Matches[1]
 $releaseDir = Join-Path $root 'target\release'
 $distDir = Join-Path $root 'dist'
 $stageDir = Join-Path $distDir 'stage'
-$zipPath = Join-Path $distDir ("monitor-de-barra-v{0}-win-x64.zip" -f $version)
+$zipPath = Join-Path $distDir ("WinTemp-v{0}-win-x64.zip" -f $version)
 
 $required = @(
-    @{ Stage = 'monitor-de-barra.exe'; Source = Join-Path $releaseDir 'monitor-de-barra.exe'; Kind = 'executavel release (Win32 nativo)' },
-    @{ Stage = 'monitor-de-barra-ui.exe'; Source = Join-Path $releaseDir 'monitor-de-barra-ui.exe'; Kind = 'executavel release (painel GPUI)' },
-    @{ Stage = 'monitor-cputemp.exe'; Source = Join-Path $releaseDir 'monitor-cputemp.exe'; Kind = 'executavel release (auxiliar de CPU)' },
+    @{ Stage = 'WinTemp.exe'; Source = Join-Path $releaseDir 'WinTemp.exe'; Kind = 'executavel release (Win32 nativo)' },
+    @{ Stage = 'WinTemp-ui.exe'; Source = Join-Path $releaseDir 'WinTemp-ui.exe'; Kind = 'executavel release (painel GPUI)' },
+    @{ Stage = 'WinTemp-cputemp.exe'; Source = Join-Path $releaseDir 'WinTemp-cputemp.exe'; Kind = 'executavel release (auxiliar de CPU)' },
     @{ Stage = 'pawnio\AMDFamily17.bin'; Source = Join-Path $root 'helper\pawnio\AMDFamily17.bin'; Kind = 'modulo PawnIO AMD' },
     @{ Stage = 'pawnio\IntelMSR.bin'; Source = Join-Path $root 'helper\pawnio\IntelMSR.bin'; Kind = 'modulo PawnIO Intel' },
     @{ Stage = 'pawnio\COPYING'; Source = Join-Path $root 'helper\pawnio\COPYING'; Kind = 'licenca LGPL-2.1 dos modulos' },
@@ -126,7 +126,7 @@ foreach ($item in $required) {
         Fail "arquivo vazio no stage: $($item.Stage)"
     }
 }
-foreach ($exe in @('monitor-de-barra.exe', 'monitor-de-barra-ui.exe', 'monitor-cputemp.exe')) {
+foreach ($exe in @('WinTemp.exe', 'WinTemp-ui.exe', 'WinTemp-cputemp.exe')) {
     $exePath = Join-Path $stageDir $exe
     $bytes = [System.IO.File]::ReadAllBytes($exePath)
     if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
@@ -175,7 +175,7 @@ try {
     if ($extraInZip.Count -gt 0) {
         Fail ("itens inesperados no zip: " + ($extraInZip -join ', '))
     }
-    foreach ($name in @('monitor-de-barra.exe', 'monitor-de-barra-ui.exe', 'monitor-cputemp.exe')) {
+    foreach ($name in @('WinTemp.exe', 'WinTemp-ui.exe', 'WinTemp-cputemp.exe')) {
         if ($actual -notcontains $name) { Fail "executavel fora da raiz do zip: $name" }
         $entry = $entries | Where-Object { $_.FullName -eq $name } | Select-Object -First 1
         if ($entry.Length -le 0) { Fail "executavel vazio no zip: $name" }

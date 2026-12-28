@@ -1,4 +1,4 @@
-//! Processo principal do Monitor de Barra: shell Win32 nativo, bandeja, instância única e
+//! Processo principal do WinTemp: shell Win32 nativo, bandeja, instância única e
 //! controle do processo do painel.
 
 pub mod backend;
@@ -68,11 +68,11 @@ impl From<PanelError> for AppError {
     }
 }
 
-/// Pasta de dados do app (`%LOCALAPPDATA%\MonitorDeBarra`).
+/// Pasta de dados do app (`%LOCALAPPDATA%\WinTemp`).
 ///
-/// `MONITOR_DE_BARRA_CONFIG_DIR` sobrescreve a pasta (usado em testes e no modo fake).
+/// `WINTEMP_CONFIG_DIR` sobrescreve a pasta (usado em testes e no modo fake).
 pub fn config_dir() -> PathBuf {
-    if let Some(value) = std::env::var_os("MONITOR_DE_BARRA_CONFIG_DIR")
+    if let Some(value) = std::env::var_os("WINTEMP_CONFIG_DIR")
         && !value.is_empty()
     {
         return PathBuf::from(value);
@@ -80,12 +80,12 @@ pub fn config_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("MonitorDeBarra")
+    base.join("WinTemp")
 }
 
-/// `MONITOR_DE_BARRA_FAKE=1` liga os provedores falsos (GPU 45 °C, CPU 52 °C, clima 28 °C).
+/// `WINTEMP_FAKE=1` liga os provedores falsos (GPU 45 °C, CPU 52 °C, clima 28 °C).
 pub fn is_fake_mode() -> bool {
-    matches!(std::env::var("MONITOR_DE_BARRA_FAKE").as_deref(), Ok("1"))
+    matches!(std::env::var("WINTEMP_FAKE").as_deref(), Ok("1"))
 }
 
 /// Registra uma linha no depurador (DebugView, saída de depuração do Visual Studio).

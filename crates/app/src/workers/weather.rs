@@ -119,7 +119,7 @@ pub fn spawn(
     spawn_mode(Mode::Real(engine), updates)
 }
 
-/// Sobe a thread de clima no modo `MONITOR_DE_BARRA_FAKE=1`: 28 °C fixos, lista
+/// Sobe a thread de clima no modo `WINTEMP_FAKE=1`: 28 °C fixos, lista
 /// fixa de cidades para busca, sem rede e sem arquivo de cache.
 pub fn spawn_fake(updates: Sender<WeatherView>) -> WeatherWorker {
     spawn_mode(Mode::Fake, updates)

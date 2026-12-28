@@ -1,4 +1,4 @@
-//! Configuração versionada do Monitor de Barra: estrutura, padrões e validação.
+//! Configuração versionada do WinTemp: estrutura, padrões e validação.
 //!
 //! O JSON é legível e os campos são validados antes de qualquer gravação.
 //! Este módulo não acessa disco; quem persiste é [`crate::config_store`].

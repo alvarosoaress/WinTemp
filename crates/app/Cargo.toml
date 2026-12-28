@@ -11,7 +11,7 @@ name = "monitor_de_barra"
 path = "src/lib.rs"
 
 [[bin]]
-name = "monitor-de-barra"
+name = "WinTemp"
 path = "src/main.rs"
 
 [dependencies]

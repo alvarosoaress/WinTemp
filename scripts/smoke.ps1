@@ -1,4 +1,4 @@
-# Smoke test seguro do build release: usa dados falsos (MONITOR_DE_BARRA_FAKE=1) e
+# Smoke test seguro do build release: usa dados falsos (WINTEMP_FAKE=1) e
 # pasta de config temporaria. Nunca abre UAC, nunca chama winget/SCM, nunca altera
 # o registro real e nunca reinicia o Explorer.
 #
@@ -35,13 +35,13 @@ public static class MonitorSmokeNative
 
 $root = Split-Path -Parent $PSScriptRoot
 $releaseDir = Join-Path $root 'target\release'
-$coreExe = Join-Path $releaseDir 'monitor-de-barra.exe'
-$uiExe = Join-Path $releaseDir 'monitor-de-barra-ui.exe'
+$coreExe = Join-Path $releaseDir 'WinTemp.exe'
+$uiExe = Join-Path $releaseDir 'WinTemp-ui.exe'
 $inspectScript = Join-Path $root 'scripts\inspect-taskbar.ps1'
 
-$coreProcessName = 'monitor-de-barra'
-$uiProcessName = 'monitor-de-barra-ui'
-$controlClass = 'MonitorDeBarra.Control'
+$coreProcessName = 'WinTemp'
+$uiProcessName = 'WinTemp-ui'
+$controlClass = 'WinTemp.Control'
 $wmClose = 0x0010
 $mb = 1MB
 
@@ -51,8 +51,8 @@ $core = $null
 $corePid = $null
 $uiProcessesToClean = New-Object System.Collections.Generic.List[int]
 $tempDir = $null
-$previousFake = $env:MONITOR_DE_BARRA_FAKE
-$previousConfigDir = $env:MONITOR_DE_BARRA_CONFIG_DIR
+$previousFake = $env:WINTEMP_FAKE
+$previousConfigDir = $env:WINTEMP_CONFIG_DIR
 
 function Add-Check([string]$name, [bool]$ok, [string]$detail) {
     $checks.Add([pscustomobject]@{ Name = $name; Ok = $ok; Detail = $detail })
@@ -184,8 +184,8 @@ try {
 
     $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mdb-smoke-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-    $env:MONITOR_DE_BARRA_FAKE = '1'
-    $env:MONITOR_DE_BARRA_CONFIG_DIR = $tempDir
+    $env:WINTEMP_FAKE = '1'
+    $env:WINTEMP_CONFIG_DIR = $tempDir
     Write-Host "Smoke: FAKE=1, config temporaria em $tempDir"
 
     # 1) Inicio --hidden.
@@ -218,7 +218,7 @@ try {
     # 3) Nenhum processo de painel em repouso.
     Start-Sleep -Milliseconds 400
     $idleUi = (Get-UiProcesses).Count
-    Add-Check 'zero monitor-de-barra-ui.exe em repouso' ($idleUi -eq 0) ("processos=$idleUi")
+    Add-Check 'zero WinTemp-ui.exe em repouso' ($idleUi -eq 0) ("processos=$idleUi")
 
     # 4) Abrir o painel pela segunda instancia e fechar via CloseMainWindow/WM_CLOSE.
     $beforeOpenMb = Get-CorePrivateMb
@@ -328,8 +328,8 @@ finally {
             try { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         }
     }
-    $env:MONITOR_DE_BARRA_FAKE = $previousFake
-    $env:MONITOR_DE_BARRA_CONFIG_DIR = $previousConfigDir
+    $env:WINTEMP_FAKE = $previousFake
+    $env:WINTEMP_CONFIG_DIR = $previousConfigDir
 }
 
 $failed = @($checks | Where-Object { -not $_.Ok })

@@ -44,7 +44,7 @@ const WINDOW_WIDTH: f32 = 600.0;
 const WINDOW_HEIGHT: f32 = 680.0;
 const WINDOW_MIN_WIDTH: f32 = 520.0;
 const WINDOW_MIN_HEIGHT: f32 = 560.0;
-const WINDOW_TITLE: &str = "Monitor de Barra";
+const WINDOW_TITLE: &str = "WinTemp";
 
 pub(crate) fn unix_now_ms() -> i64 {
     SystemTime::now()
@@ -839,7 +839,7 @@ pub fn run(initial_tab: Option<PanelTab>, client: PanelClient) {
                     cx.update(|cx| cx.activate(true));
                 }
                 Err(error) => {
-                    eprintln!("monitor-de-barra-ui: falha ao abrir a janela: {error}");
+                    eprintln!("WinTemp-ui: falha ao abrir a janela: {error}");
                     cx.update(|cx| cx.quit());
                 }
             })

@@ -92,7 +92,7 @@ impl CpuSource for RetryingCpu {
     }
 }
 
-/// GPU falsa do modo `MONITOR_DE_BARRA_FAKE=1`: 45 °C fixos.
+/// GPU falsa do modo `WINTEMP_FAKE=1`: 45 °C fixos.
 struct FakeGpu {
     temp_c: f32,
 }

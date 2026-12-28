@@ -1,9 +1,9 @@
 # Avisos de terceiros
 
-O código próprio do Monitor de Barra (crates, scripts, ícones próprios e documentação) é
+O código próprio do WinTemp (crates, scripts, ícones próprios e documentação) é
 distribuído sob a licença MIT (`LICENSE`). Este arquivo lista os componentes de terceiros
 incorporados, adaptados ou redistribuídos no repositório e no pacote
-`monitor-de-barra-v0.1.0-win-x64.zip`, com origem, versão, licença e arquivos afetados.
+`WinTemp-v0.1.0-win-x64.zip`, com origem, versão, licença e arquivos afetados.
 
 ## 1. Módulos PawnIO (LGPL-2.1-or-later)
 
@@ -28,10 +28,10 @@ pacote em `pawnio\`:
 - **Licença:** GNU Lesser General Public License, versão 2.1 ou posterior
   (SPDX `LGPL-2.1-or-later`). O texto completo está em `pawnio\COPYING` (e em
   `helper/pawnio/COPYING` no repositório). Os módulos são distribuídos sem garantia.
-- **Uso no app:** `monitor-cputemp.exe` carrega os `.bin` da pasta `pawnio\` ao lado do
-  executável (ou de `%ProgramFiles%\Monitor de Barra\cpu-helper\pawnio\` quando instalado como
+- **Uso no app:** `WinTemp-cputemp.exe` carrega os `.bin` da pasta `pawnio\` ao lado do
+  executável (ou de `%ProgramFiles%\WinTemp\cpu-helper\pawnio\` quando instalado como
   serviço) e chama as funções públicas `ioctl_read_smn` e `ioctl_read_msr` pelo driver PawnIO.
-  Os módulos são arquivos de dados substituíveis; o código do Monitor de Barra não é derivado
+  Os módulos são arquivos de dados substituíveis; o código do WinTemp não é derivado
   do código-fonte do PawnIO nem dos módulos. O driver PawnIO em si não é embutido nem
   redistribuído: é instalado à parte pelo usuário com `winget install --id namazso.PawnIO`
   (pacote oficial de `https://pawnio.eu/`). Detalhes adicionais em `pawnio\NOTICE.md`.
@@ -48,9 +48,9 @@ pacote em `pawnio\`:
   `gpui_sum_tree 0.3.0`, `gpui_util 0.3.0`, `gpui_refineable 0.3.0`,
   `gpui_derive_refineable 0.3.0`.
 - **Licença:** Apache License, Version 2.0 (`https://www.apache.org/licenses/LICENSE-2.0`).
-- **Onde entra:** apenas no processo `monitor-de-barra-ui.exe` (`crates/ui`), linkado
-  estaticamente. O processo principal (`monitor-de-barra.exe`) e o auxiliar
-  (`monitor-cputemp.exe`) não usam GPUI. Não há `gpui-pre`, `gpui-component` nem fork.
+- **Onde entra:** apenas no processo `WinTemp-ui.exe` (`crates/ui`), linkado
+  estaticamente. O processo principal (`WinTemp.exe`) e o auxiliar
+  (`WinTemp-cputemp.exe`) não usam GPUI. Não há `gpui-pre`, `gpui-component` nem fork.
 
 ## 3. Trecho adaptado de `examples/input.rs` do GPUI (Apache-2.0)
 
@@ -95,7 +95,7 @@ Dependências diretas:
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Serialização de configuração, snapshot e protocolo |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | JSON de configuração, cache, IPC e fixtures |
 | `nvml-wrapper` (+ `nvml-wrapper-sys` 0.10.0, `widestring` 1.2.1) | `=0.13.0` (resolvido 0.13.0) | MIT OR Apache-2.0 | Reserva opcional em NVIDIA: carrega `nvml.dll` sob demanda após duas falhas de D3DKMT |
-| `windows-service` | 0.8.1 | MIT OR Apache-2.0 | Serviço `MonitorDeBarraCpu` no auxiliar `monitor-cputemp.exe` |
+| `windows-service` | 0.8.1 | MIT OR Apache-2.0 | Serviço `WinTempCpu` no auxiliar `WinTemp-cputemp.exe` |
 | `async-channel` (+ `concurrent-queue` 2.5.0, `event-listener` 5.4.2, `event-listener-strategy` 0.5.4, `futures-core` 0.3.34, `crossbeam-utils` 0.8.23, `pin-project-lite` 0.2.19, `parking` 2.2.1) | 2.5.0 | Apache-2.0 OR MIT | Canal de eventos entre as threads do pipe e o executor do GPUI no painel |
 | `raw-window-handle` | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Obtenção do HWND da janela GPUI para o verificador de minimização forçada |
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | Segmentação de texto no campo de busca |

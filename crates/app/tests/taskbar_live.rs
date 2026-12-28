@@ -120,7 +120,7 @@ unsafe extern "system" fn top_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 fn monitor_top_windows() -> Vec<String> {
     let mut scan = TopScan {
-        prefix: "MonitorDeBarra.",
+        prefix: "WinTemp.",
         classes: Vec::new(),
     };
     unsafe {
@@ -246,7 +246,7 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
     let taskbar = taskbar().expect("Shell_TrayWnd deveria existir");
     assert!(
         strip_children(taskbar).is_empty(),
-        "já existe uma faixa MonitorDeBarra.Strip; feche o demo antes do teste"
+        "já existe uma faixa WinTemp.Strip; feche o demo antes do teste"
     );
 
     let (sender, receiver) = mpsc::channel();
@@ -377,7 +377,7 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
     // Move o cursor para fora da faixa antes de continuar.
     let _ = unsafe { SetCursorPos(10, 10) };
 
-    // Encerramento gracioso destrói a faixa e não deixa janela MonitorDeBarra.*.
+    // Encerramento gracioso destrói a faixa e não deixa janela WinTemp.*.
     handle.shutdown();
     assert!(
         strip_children(taskbar).is_empty(),
@@ -386,7 +386,7 @@ fn live_strip_shows_places_tray_only_hides_and_shutdown_cleans_up() {
     );
     assert!(
         monitor_top_windows().is_empty(),
-        "shutdown deixou janelas MonitorDeBarra.*: {:?}",
+        "shutdown deixou janelas WinTemp.*: {:?}",
         monitor_top_windows()
     );
 }
@@ -418,8 +418,8 @@ fn live_close_and_shutdown_during_open_menu_stay_safe() {
     );
     let strip = wait_visible_strip(taskbar);
     open_context_menu(strip);
-    let host = unsafe { FindWindowW(w!("MonitorDeBarra.Host"), PCWSTR::null()) }
-        .expect("janela oculta MonitorDeBarra.Host");
+    let host = unsafe { FindWindowW(w!("WinTemp.Host"), PCWSTR::null()) }
+        .expect("janela oculta WinTemp.Host");
     assert_eq!(class_of(host), HOST_CLASS);
     let posted = unsafe { PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     assert!(posted.is_ok(), "PostMessageW(WM_CLOSE) falhou: {posted:?}");

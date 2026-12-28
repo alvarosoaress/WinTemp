@@ -1,4 +1,4 @@
-# Inspeciona a faixa MonitorDeBarra.Strip dentro de Shell_TrayWnd.
+# Inspeciona a faixa WinTemp.Strip dentro de Shell_TrayWnd.
 #
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/inspect-taskbar.ps1
 # Imprime JSON { found, visible, parent_ok, rect, tray_rect, buttons_right, overlaps_batteryhub }.
@@ -90,7 +90,7 @@ $children = @()
 if ($taskbarFound) {
     $children = [InspectNative]::Children($taskbar)
     $candidates = @($children | Where-Object {
-        ([InspectNative]::ClassOf($_) -eq 'MonitorDeBarra.Strip') -and ([InspectNative]::GetParent($_) -eq $taskbar)
+        ([InspectNative]::ClassOf($_) -eq 'WinTemp.Strip') -and ([InspectNative]::GetParent($_) -eq $taskbar)
     })
     if ($candidates.Count -gt 0) {
         # Prefere a primeira visivel; senao a primeira encontrada.
@@ -166,7 +166,7 @@ try {
                 ($_.id -ne 'WidgetsButton') -and
                 ($_.name -ne 'WidgetsButton') -and
                 ($_.name -ne 'Widgets') -and
-                ($_.cls -notin @('MonitorDeBarra.Strip', 'MonitorDeBarra.Tip'))
+                ($_.cls -notin @('WinTemp.Strip', 'WinTemp.Tip'))
             })
             if ($buttons.Count -gt 0) {
                 $buttonsRight = ($buttons | Measure-Object -Property right -Maximum).Maximum

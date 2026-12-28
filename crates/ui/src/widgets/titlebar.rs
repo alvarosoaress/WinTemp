@@ -66,7 +66,7 @@ pub fn titlebar(
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(px(18.0))
                         .text_color(palette.text)
-                        .child("Monitor de Barra"),
+                        .child("WinTemp"),
                 ),
         )
         .child(

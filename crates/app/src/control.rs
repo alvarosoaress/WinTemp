@@ -23,7 +23,7 @@ use crate::platform::panel::{PanelController, PanelEvent};
 use crate::tray::{Tray, TrayCallback, run_menu};
 
 /// Nome da janela oculta de controle (também usado pela instância única).
-pub const CONTROL_CLASS_NAME: &str = "MonitorDeBarra.Control";
+pub const CONTROL_CLASS_NAME: &str = "WinTemp.Control";
 
 /// Segunda instância pediu para abrir o painel.
 pub const WM_APP_OPEN_PANEL: u32 = WM_APP + 1;
@@ -32,8 +32,8 @@ pub const WM_APP_TRAY: u32 = WM_APP + 2;
 /// Chegou `ControlMsg` do coordenador para a thread de controle.
 pub const WM_APP_CONTROL_MSG: u32 = WM_APP + 3;
 
-const WINDOW_TITLE: &str = "Monitor de Barra";
-const UI_EXE_NAME: &str = "monitor-de-barra-ui.exe";
+const WINDOW_TITLE: &str = "WinTemp";
+const UI_EXE_NAME: &str = "WinTemp-ui.exe";
 
 /// Mensagens do coordenador para a thread de controle.
 #[derive(Debug)]

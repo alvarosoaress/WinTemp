@@ -2,8 +2,8 @@
 //!
 //! O executável principal relança a si mesmo com `runas` (ShellExecuteExW) e o
 //! processo elevado executa [`run_cli`], sem criar janela, bandeja ou painel.
-//! O auxiliar vai para `%ProgramFiles%\Monitor de Barra\cpu-helper`, como serviço
-//! `MonitorDeBarraCpu` (`LocalSystem`, início automático). O PawnIO é instalado
+//! O auxiliar vai para `%ProgramFiles%\WinTemp\cpu-helper`, como serviço
+//! `WinTempCpu` (`LocalSystem`, início automático). O PawnIO é instalado
 //! pelo winget apenas quando o dispositivo `\\.\GLOBALROOT\Device\PawnIO` falta,
 //! e nunca é removido por `--cpu-remove`.
 
@@ -48,9 +48,9 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, PCWSTR};
 
 /// Nome do serviço no Gerenciador de Serviços (SCM).
-pub const SERVICE_NAME: &str = "MonitorDeBarraCpu";
+pub const SERVICE_NAME: &str = "WinTempCpu";
 /// Nome de exibição do serviço.
-pub const SERVICE_DISPLAY_NAME: &str = "Monitor de Barra - temperatura da CPU";
+pub const SERVICE_DISPLAY_NAME: &str = "WinTemp - CPU temperature";
 /// Conta do serviço (LocalSystem, sem senha).
 pub const SERVICE_ACCOUNT: &str = "LocalSystem";
 /// Serviço de driver opcional do PawnIO; vira dependência só se existir.
@@ -58,7 +58,7 @@ pub const PAWNIO_SERVICE_NAME: &str = "PawnIO";
 /// Caminho do dispositivo aberto para saber se o PawnIO está presente.
 pub const PAWNIO_DEVICE: &str = r"\\?\GLOBALROOT\Device\PawnIO";
 /// Nome do executável do auxiliar.
-pub const HELPER_EXE_NAME: &str = "monitor-cputemp.exe";
+pub const HELPER_EXE_NAME: &str = "WinTemp-cputemp.exe";
 /// Subpasta dos módulos e licenças do PawnIO dentro da pasta do auxiliar.
 pub const PAWNIO_DIR_NAME: &str = "pawnio";
 /// Módulos do PawnIO (LGPL-2.1-or-later) redistribuídos sem alteração.
@@ -68,8 +68,8 @@ pub const PAWNIO_LICENSE_FILE: &str = "COPYING";
 /// Aviso de origem dos módulos (opcional no pacote, copiado se presente).
 pub const PAWNIO_NOTICE_FILE: &str = "NOTICE.md";
 /// Pasta criada em `%ProgramFiles%`.
-pub const INSTALL_DIR_NAME: &str = "Monitor de Barra";
-/// Subpasta do auxiliar em `%ProgramFiles%\Monitor de Barra`.
+pub const INSTALL_DIR_NAME: &str = "WinTemp";
+/// Subpasta do auxiliar em `%ProgramFiles%\WinTemp`.
 pub const HELPER_DIR_NAME: &str = "cpu-helper";
 /// Pacote do PawnIO no winget.
 pub const WINGET_PACKAGE_ID: &str = "namazso.PawnIO";
@@ -253,15 +253,15 @@ where
     })
 }
 
-/// Pasta de instalação do auxiliar (`%ProgramFiles%\Monitor de Barra\cpu-helper`).
+/// Pasta de instalação do auxiliar (`%ProgramFiles%\WinTemp\cpu-helper`).
 pub fn helper_dir(program_files: &Path) -> PathBuf {
     program_files.join(INSTALL_DIR_NAME).join(HELPER_DIR_NAME)
 }
 
-/// Caminho do executável do serviço (`...\cpu-helper\monitor-cputemp.exe`).
+/// Caminho do executável do serviço (`...\cpu-helper\WinTemp-cputemp.exe`).
 ///
 /// `exe_dir` fica na assinatura por causa do contrato do plano; o destino é
-/// sempre `%ProgramFiles%\Monitor de Barra\cpu-helper`, mesmo quando o app roda
+/// sempre `%ProgramFiles%\WinTemp\cpu-helper`, mesmo quando o app roda
 /// de `target\debug` ou de uma pasta portátil.
 pub fn service_bin_path(program_files: &Path, exe_dir: &Path) -> PathBuf {
     let _ = exe_dir;
@@ -1015,7 +1015,7 @@ fn remove_service_and_helper_dir(
     }
 }
 
-/// Para e remove o serviço `MonitorDeBarraCpu` e apaga a pasta do auxiliar (se
+/// Para e remove o serviço `WinTempCpu` e apaga a pasta do auxiliar (se
 /// contiver arquivos nossos). Nunca remove o PawnIO. Código 10/11 na CLI.
 pub fn remove(progress: &dyn Fn(SetupStage)) -> Result<(), SetupError> {
     progress(SetupStage::Checking);
@@ -1112,7 +1112,7 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         let id = NEXT_TEMP.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!(
-            "monitor-de-barra-setup-test-{}-{tag}-{id}",
+            "WinTemp-setup-test-{}-{tag}-{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -1128,7 +1128,7 @@ mod tests {
     }
 
     fn create_layout(root: &Path) {
-        write_file(&root.join("monitor-cputemp.exe"), b"fake-exe");
+        write_file(&root.join("WinTemp-cputemp.exe"), b"fake-exe");
         write_file(&root.join("pawnio").join("AMDFamily17.bin"), b"fake-amd");
         write_file(&root.join("pawnio").join("IntelMSR.bin"), b"fake-intel");
         write_file(&root.join("pawnio").join("COPYING"), b"license");
@@ -1140,15 +1140,15 @@ mod tests {
         let exe_dir = Path::new(r"C:\Apps\Monitor");
         assert_eq!(
             helper_dir(program_files),
-            PathBuf::from(r"C:\Program Files\Monitor de Barra\cpu-helper")
+            PathBuf::from(r"C:\Program Files\WinTemp\cpu-helper")
         );
         assert_eq!(
             service_bin_path(program_files, exe_dir),
-            PathBuf::from(r"C:\Program Files\Monitor de Barra\cpu-helper\monitor-cputemp.exe")
+            PathBuf::from(r"C:\Program Files\WinTemp\cpu-helper\WinTemp-cputemp.exe")
         );
         assert_eq!(
             quoted_service_bin_path(program_files, exe_dir),
-            "\"C:\\Program Files\\Monitor de Barra\\cpu-helper\\monitor-cputemp.exe\""
+            "\"C:\\Program Files\\WinTemp\\cpu-helper\\WinTemp-cputemp.exe\""
         );
     }
 
@@ -1157,7 +1157,7 @@ mod tests {
         let exe_dir = Path::new(r"C:\Pkg");
         let files = required_files(exe_dir);
         let expected = vec![
-            exe_dir.join("monitor-cputemp.exe"),
+            exe_dir.join("WinTemp-cputemp.exe"),
             exe_dir.join("pawnio").join("AMDFamily17.bin"),
             exe_dir.join("pawnio").join("IntelMSR.bin"),
             exe_dir.join("pawnio").join("COPYING"),
@@ -1177,9 +1177,9 @@ mod tests {
             vec![PathBuf::from("pawnio").join("IntelMSR.bin")]
         );
 
-        fs::remove_file(root.join("monitor-cputemp.exe")).unwrap();
+        fs::remove_file(root.join("WinTemp-cputemp.exe")).unwrap();
         let missing = missing_required_files(&root);
-        assert!(missing.contains(&PathBuf::from("monitor-cputemp.exe")));
+        assert!(missing.contains(&PathBuf::from("WinTemp-cputemp.exe")));
         assert!(missing.contains(&PathBuf::from("pawnio").join("IntelMSR.bin")));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1189,7 +1189,7 @@ mod tests {
         let root = temp_dir("devlayout");
         let exe_dir = root.join("target").join("debug");
         fs::create_dir_all(&exe_dir).unwrap();
-        write_file(&exe_dir.join("monitor-cputemp.exe"), b"exe");
+        write_file(&exe_dir.join("WinTemp-cputemp.exe"), b"exe");
         write_file(
             &root.join("helper").join("pawnio").join("AMDFamily17.bin"),
             b"amd",
@@ -1222,7 +1222,7 @@ mod tests {
         let dest = root.join("dest").join("cpu-helper");
         copy_helper_files(&source, &dest).expect("cópia");
         for rel in [
-            "monitor-cputemp.exe",
+            "WinTemp-cputemp.exe",
             "pawnio/AMDFamily17.bin",
             "pawnio/IntelMSR.bin",
             "pawnio/COPYING",
@@ -1231,7 +1231,7 @@ mod tests {
             assert!(dest.join(rel).is_file(), "{rel}");
         }
         assert_eq!(
-            fs::read(dest.join("monitor-cputemp.exe")).unwrap(),
+            fs::read(dest.join("WinTemp-cputemp.exe")).unwrap(),
             b"fake-exe"
         );
         assert_eq!(
@@ -1240,7 +1240,7 @@ mod tests {
         );
 
         let incomplete = root.join("incomplete");
-        write_file(&incomplete.join("monitor-cputemp.exe"), b"exe");
+        write_file(&incomplete.join("WinTemp-cputemp.exe"), b"exe");
         let err = copy_helper_files(&incomplete, &root.join("dest2")).unwrap_err();
         assert_eq!(err.exit_code(), 3);
         assert!(
@@ -1274,7 +1274,7 @@ mod tests {
         let root = temp_dir("remove-service-fail");
         let helper = root
             .join("Program Files")
-            .join("Monitor de Barra")
+            .join("WinTemp")
             .join("cpu-helper");
         create_layout(&helper);
 
@@ -1295,7 +1295,7 @@ mod tests {
             helper.exists(),
             "pasta não pode ser apagada se o serviço falhou"
         );
-        assert!(helper.join("monitor-cputemp.exe").is_file());
+        assert!(helper.join("WinTemp-cputemp.exe").is_file());
         assert!(helper.join("pawnio").join("COPYING").is_file());
 
         // Com o serviço removido (ou já ausente), a pasta some.

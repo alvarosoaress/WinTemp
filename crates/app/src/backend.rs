@@ -2572,11 +2572,9 @@ mod tests {
     fn explorer_path_strips_verbatim_prefix_for_drive_and_unc_paths() {
         use std::path::Path;
         assert_eq!(
-            strip_verbatim_prefix(Path::new(
-                r"\\?\C:\Users\Alvaro\AppData\Local\MonitorDeBarra\logs"
-            ))
-            .to_string_lossy(),
-            r"C:\Users\Alvaro\AppData\Local\MonitorDeBarra\logs"
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\user\AppData\Local\WinTemp\logs"))
+                .to_string_lossy(),
+            r"C:\Users\user\AppData\Local\WinTemp\logs"
         );
         assert_eq!(
             strip_verbatim_prefix(Path::new(r"\\?\UNC\servidor\share\logs")).to_string_lossy(),

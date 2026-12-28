@@ -739,7 +739,7 @@ Dependências previstas, travadas no `Cargo.lock`: `windows = 0.101` para Win32,
 3. **CPU:** auxiliar nativo opcional como serviço do Windows, com módulos PawnIO para AMD Zen e Intel, instalado com PawnIO via winget em um único UAC. A autorização para usar UAC nesta máquina será pedida explicitamente antes da Tarefa 13; até lá, os testes usam memória sintética.
 4. **GPU:** D3DKMT como fonte principal, NVML sob demanda só como reserva NVIDIA. Sem LHM na v1; Intel GPU e CPUs fora dos módulos ficam como “não suportado”.
 5. **Clima:** Open-Meteo mais localização por IP em cadeia (`ipwho.is` → `ipdata.free` → `freeipapi.com`) e busca manual, sem chave, com consentimento explícito na primeira execução. Uso pessoal não comercial; se virar comercial, trocar a fonte ou pagar o plano.
-6. **Projeto:** criar o repositório em `C:\Users\Alvaro\Apps\monitor-de-barra`, com nome de trabalho “Monitor de Barra”.
+6. **Projeto:** criar o repositório em uma pasta local do projeto, com nome de trabalho “Monitor de Barra”.
 7. **Windows 10:** entregar com fallback e caminho de código, mas declarar suporte confirmado só depois de teste em Windows 10 real ou VM. A faixa só aparece se houver vão natural; não vamos redimensionar `ReBarWindow32` do Explorer na v1.
 
 Com a arquitetura A aprovada, o próximo passo é revisar o plano atualizado em `docs/superpowers/plans/2026-12-27-monitor-de-barra.md` e só então executar as tarefas pequenas, com testes e commits. A Tarefa 2 é um portão: mede o GPUI em release antes de qualquer trabalho de clima, sensores ou painel completo.

@@ -310,7 +310,7 @@ static EN: UiStrings = UiStrings {
     system_tray_note: "On Windows 11, new icons stay in the tray ^ menu until you show them in Windows settings.",
     system_open_logs: "Open logs",
     system_privacy: "Privacy",
-    system_privacy_text: "Monitor de Barra collects no telemetry. IP location is only queried after you choose “Detect by IP”, and the provider sees your IP; the location is approximate. Weather uses Open-Meteo, and city search uses Open-Meteo Geocoding/GeoNames.",
+    system_privacy_text: "WinTemp collects no telemetry. IP location is only queried after you choose “Detect by IP”, and the provider sees your IP; the location is approximate. Weather uses Open-Meteo, and city search uses Open-Meteo Geocoding/GeoNames.",
 };
 
 static PT_BR: UiStrings = UiStrings {
@@ -464,7 +464,7 @@ static PT_BR: UiStrings = UiStrings {
     system_tray_note: "No Windows 11, os ícones novos ficam no menu ^ da bandeja até você mostrá-los nas configurações do Windows.",
     system_open_logs: "Abrir logs",
     system_privacy: "Privacidade",
-    system_privacy_text: "O Monitor de Barra não coleta telemetria. A localização por IP só é consultada depois que você escolhe “Detectar por IP”, e o provedor vê seu IP; a localização é aproximada. O clima usa a Open-Meteo e a busca de cidades usa Open-Meteo Geocoding/GeoNames.",
+    system_privacy_text: "O WinTemp não coleta telemetria. A localização por IP só é consultada depois que você escolhe “Detectar por IP”, e o provedor vê seu IP; a localização é aproximada. O clima usa a Open-Meteo e a busca de cidades usa Open-Meteo Geocoding/GeoNames.",
 };
 
 /// Textos do painel no idioma escolhido.

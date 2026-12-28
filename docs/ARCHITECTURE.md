@@ -1,4 +1,4 @@
-# Arquitetura do Monitor de Barra
+# Arquitetura do WinTemp
 
 Documento da arquitetura implementada na v0.1.0 (workspace Rust 2024, quatro crates).
 Para o desenho original e as decisões, veja `docs/superpowers/specs/2026-12-27-monitor-de-barra-design.md`.
@@ -6,39 +6,39 @@ Para o desenho original e as decisões, veja `docs/superpowers/specs/2026-12-27-
 ## Visão geral
 
 ```text
-+-------------------------------- monitor-de-barra.exe (Win32, sem GPUI) --------------------------------+
++-------------------------------- WinTemp.exe (Win32, sem GPUI) --------------------------------+
 |  thread de controle        thread coordenadora          workers                                       |
-|  MonitorDeBarra.Control    monitor-backend             monitor-sensors   (GPU/CPU + IPC)              |
+|  WinTemp.Control    monitor-backend             monitor-sensors   (GPU/CPU + IPC)              |
 |  bandeja + menus nativos   estado, comandos, snapshots monitor-weather   (WinHTTP, cache)             |
 |        ^                          ^                    monitor-persistence (config atômica)           |
 |        | ControlMsg              | BackendEvent       threads de ponte/espera                          |
 |        +------ coordenador -------+                                                                   |
 |                    |                                                                                  |
-|                    +--> monitor-taskbar-host (MonitorDeBarra.Host) -- filho --> MonitorDeBarra.Strip    |
+|                    +--> monitor-taskbar-host (WinTemp.Host) -- filho --> WinTemp.Strip    |
 |                    |         ^ snapshot (canal + PostMessage) em Shell_TrayWnd/Shell_SecondaryTrayWnd |
 |                    |    monitor-taskbar-probe (IUIAutomation, apartamento COM próprio)                 |
 |                    |                                                                                  |
 |                    +--> panel-controller / handshake / reader / writer --- named pipe ---+            |
 +------------------------------------------------------------------------------------------|------------+
                                                                                            |
-                                                     \\.\pipe\MonitorDeBarra.Ui.v1.<SID>    |  (SDDL SYSTEM + usuário)
+                                                     \\.\pipe\WinTemp.Ui.v1.<SID>    |  (SDDL SYSTEM + usuário)
                                                                                            v
-                                                               monitor-de-barra-ui.exe (GPUI 0.3.0, sob demanda)
+                                                               WinTemp-ui.exe (GPUI 0.3.0, sob demanda)
                                                                janela 600x680, título próprio, AccessKit
 
-                         monitor-cputemp.exe (serviço MonitorDeBarraCpu, LocalSystem, opcional)
+                         WinTemp-cputemp.exe (serviço WinTempCpu, LocalSystem, opcional)
                                | carrega pawnio\*.bin e chama IOCTLs do driver PawnIO
                                v
-                         memória compartilhada Global\MonitorDeBarraCpuTemp_v1 (seqlock) --> monitor-sensors
+                         memória compartilhada Global\WinTempCpuTemp_v1 (seqlock) --> monitor-sensors
 ```
 
 ## Processos e crates
 
 | Processo / crate | Papel |
 |---|---|
-| `monitor-de-barra.exe` (`crates/app`, `crates/core`) | Processo principal Win32 nativo: janela de controle oculta, bandeja, faixa, coordenador, workers, servidor do painel. Não linka GPUI, não usa runtime assíncrono (threads `std` + `mpsc`). |
-| `monitor-de-barra-ui.exe` (`crates/ui`) | Painel de configurações em GPUI 0.3.0 (`gpui` e `gpui_platform` oficiais, `=0.3.0`). Um `Application` por processo, criado sob demanda e encerrado ao fechar a última janela. |
-| `monitor-cputemp.exe` (`crates/cputemp`) | Auxiliar opcional: com `--once` imprime o diagnóstico; sem argumentos roda como serviço `MonitorDeBarraCpu` e publica a temperatura da CPU. |
+| `WinTemp.exe` (`crates/app`, `crates/core`) | Processo principal Win32 nativo: janela de controle oculta, bandeja, faixa, coordenador, workers, servidor do painel. Não linka GPUI, não usa runtime assíncrono (threads `std` + `mpsc`). |
+| `WinTemp-ui.exe` (`crates/ui`) | Painel de configurações em GPUI 0.3.0 (`gpui` e `gpui_platform` oficiais, `=0.3.0`). Um `Application` por processo, criado sob demanda e encerrado ao fechar a última janela. |
+| `WinTemp-cputemp.exe` (`crates/cputemp`) | Auxiliar opcional: com `--once` imprime o diagnóstico; sem argumentos roda como serviço `WinTempCpu` e publica a temperatura da CPU. |
 | `monitor-core` (`crates/core`) | Domínio, configuração e store atômico, cliente WinHTTP, clima/geocodificação/cache, sensores (D3DKMT, NVML, IPC da CPU), protocolo/transporte do pipe do painel. |
 | Driver PawnIO | Driver de kernel de terceiros, instalado à parte via `winget` (`namazso.PawnIO`). O app só usa os IOCTLs públicos com os módulos em `pawnio\`. |
 
@@ -47,13 +47,13 @@ Para o desenho original e as decisões, veja `docs/superpowers/specs/2026-12-27-
 Flags: sem argumentos inicia em segundo plano e abre o painel; `--hidden` e `--autostart`
 iniciam sem painel; `--cpu-setup` e `--cpu-remove` rodam antes do mutex, sem bandeja nem
 painel, e saem com código de status. Instância única por sessão via mutex
-`Local\MonitorDeBarra.Instance`; a segunda instância localiza `MonitorDeBarra.Control`,
+`Local\WinTemp.Instance`; a segunda instância localiza `WinTemp.Control`,
 chama `AllowSetForegroundWindow` e posta `WM_APP_OPEN_PANEL`.
 
 Threads e responsabilidades:
 
-- **Controle (`monitor-de-barra` thread principal):** janela oculta `MonitorDeBarra.Control`
-  (título “Monitor de Barra”), laço de mensagens, `Tray` (`Shell_NotifyIconW` com IDs
+- **Controle (`WinTemp` thread principal):** janela oculta `WinTemp.Control`
+  (título “WinTemp”), laço de mensagens, `Tray` (`Shell_NotifyIconW` com IDs
   estáveis 1..5, ícones numéricos/único desenhados por D2D com render target DC em modo
   software, menus nativos com `TrackPopupMenuEx`). Recebe `ControlMsg::Snapshot` do coordenador, reconcilia o plano de
   ícones e trata `WM_CLOSE`/`TaskbarCreated`. O menu modal é isolado (`modal_depth`/
@@ -74,11 +74,11 @@ Threads e responsabilidades:
   no encerramento o coordenador entrega à fila os candidatos pendentes ainda não enviados),
   além de pontes `monitor-*-bridge`, `monitor-places-waiter`,
   `monitor-save-waiter`, `monitor-resume-delay` e `monitor-cpu-setup`.
-- **Barra (`monitor-taskbar-host`):** janela oculta `MonitorDeBarra.Host`, timer de 1 s,
-  janela filha em camadas `MonitorDeBarra.Strip` criada diretamente com pai na barra de
+- **Barra (`monitor-taskbar-host`):** janela oculta `WinTemp.Host`, timer de 1 s,
+  janela filha em camadas `WinTemp.Strip` criada diretamente com pai na barra de
   tarefas escolhida (`Shell_TrayWnd` no monitor principal ou `Shell_SecondaryTrayWnd` em
   um monitor secundário; `WS_CHILD | WS_CLIPSIBLINGS`, `WS_EX_LAYERED |
-  WS_EX_NOACTIVATE`) e dica `MonitorDeBarra.Tip`. Renderiza com Direct2D/DirectWrite em
+  WS_EX_NOACTIVATE`) e dica `WinTemp.Tip`. Renderiza com Direct2D/DirectWrite em
   render targets DC com tipo `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (WARP) — o mesmo vale para
   os ícones da bandeja — para não carregar o driver D3D11 da GPU no processo principal;
   usa DIB 32 bpp BGRA pré-multiplicado + `UpdateLayeredWindow` e redesenha só quando o
@@ -110,7 +110,7 @@ Threads e responsabilidades:
   de 2 s com faixa ativa e 5 s em fallback; snapshots com mais de 4 s são ignorados.
 - **Controlador do painel (`panel-controller`, `panel-handshake`, `panel-pipe-reader`,
   `panel-pipe-writer`):** cria o job object com `KILL_ON_JOB_CLOSE`, abre o pipe, inicia
-  `monitor-de-barra-ui.exe` suspenso com `CreateProcessW` (`CREATE_SUSPENDED |
+  `WinTemp-ui.exe` suspenso com `CreateProcessW` (`CREATE_SUSPENDED |
   CREATE_UNICODE_ENVIRONMENT`, `bInheritHandles=false`), atribui ao job, retoma a thread,
   aceita a conexão em até 2 s, valida `Hello` (versão 1 e PID igual ao filho) e entrega o
   `UiSink` ao coordenador. Se o painel já está aberto, envia `Focus`. Encerra com
@@ -177,7 +177,7 @@ Threads e responsabilidades:
 
 ## Painel GPUI e protocolo do pipe
 
-- Pipe: `\\.\pipe\MonitorDeBarra.Ui.v1.<SID>` com SDDL `D:P(A;;GA;;;SY)(A;;GA;;;<SID>)`,
+- Pipe: `\\.\pipe\WinTemp.Ui.v1.<SID>` com SDDL `D:P(A;;GA;;;SY)(A;;GA;;;<SID>)`,
   `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE`, uma instância por conexão,
   buffers de 64 KiB, I/O overlapped com timeout de aceitação de 2 s. O cliente tenta
   conectar por até 2 s e envia `Hello { protocol_version: 1, pid, tab }`.
@@ -185,7 +185,7 @@ Threads e responsabilidades:
   recusado antes de alocar. Mensagens do cliente: `Hello`, `Command { id, command }`.
   Mensagens do servidor: `Welcome { protocol_version, snapshot }`, `Snapshot`,
   `CommandResult { id, result }`, `ProtocolMismatch`, `Focus`, `Shutdown`.
-- `monitor-de-barra-ui.exe`: uma thread leitora e uma escritora no pipe convertem eventos
+- `WinTemp-ui.exe`: uma thread leitora e uma escritora no pipe convertem eventos
   em `async_channel`; o foreground do GPUI nunca bloqueia em I/O. `PanelApp` renderiza a
   janela de 600×680 DIP (mínimo 520×560, centralizada, redimensionável), barra de título
   própria de 40 DIP só com Fechar, `is_minimizable: false` e `QuitMode::LastWindowClosed`.
@@ -231,19 +231,19 @@ Threads e responsabilidades:
   `schema_version` maior que o atual é carregado em modo somente leitura e nunca
   sobrescrito. A carga produz `Normal`, `FromBackup`, `DefaultsAfterCorruption` ou
   `FutureVersion`, exibido no painel.
-- Início com o Windows: valor `MonitorDeBarra` em
+- Início com o Windows: valor `WinTemp` em
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` com `"<caminho> --autostart"` e
   checagem de `StartupApproved\Run` (primeiro byte ímpar = desabilitado pelo Windows).
   Ligar grava `Run` e apaga `StartupApproved`; desligar apaga os dois. No boot,
   `reconcile_startup` sincroniza `with_windows` com o estado efetivo do registro e salva se
-  mudou. `MONITOR_DE_BARRA_FAKE=1` troca o registro por um mapa em memória; nada no
+  mudou. `WINTEMP_FAKE=1` troca o registro por um mapa em memória; nada no
   registro real é tocado em testes/smoke/modo fake.
 
 ## Auxiliar de CPU (opcional)
 
-- `monitor-cputemp.exe` como serviço `MonitorDeBarraCpu` (`LocalSystem`, início automático)
+- `WinTemp-cputemp.exe` como serviço `WinTempCpu` (`LocalSystem`, início automático)
   abre `\\?\GLOBALROOT\Device\PawnIO`, carrega `AMDFamily17.bin` em AMD ou `IntelMSR.bin`
-  em Intel, lê SMN/MSR a cada 3 s e publica na seção `Global\MonitorDeBarraCpuTemp_v1`
+  em Intel, lê SMN/MSR a cada 3 s e publica na seção `Global\WinTempCpuTemp_v1`
   (32 bytes, seqlock) com SDDL `D:P(A;;GA;;;SY)(A;;GR;;;IU)`. Em AMD, usa o mutex
   `Global\Access_PCI` com DACL compartilhada para conviver com outros monitores.
 - `CpuClient`/`SensorService` leem a seção; status e leitura viram `Ok`, `Stale`,
@@ -255,7 +255,7 @@ Threads e responsabilidades:
   `ShellExecuteExW("runas", exe, "--cpu-setup"|"--cpu-remove")` em thread de espera (timeout
   de 240 s; `ERROR_CANCELLED` vira `Cancelled`). O processo elevado confere token de
   administrador, instala o PawnIO via `winget` se o dispositivo faltar, copia o auxiliar e
-  os módulos para `%ProgramFiles%\Monitor de Barra\cpu-helper`, cria/atualiza e inicia o
+  os módulos para `%ProgramFiles%\WinTemp\cpu-helper`, cria/atualiza e inicia o
   serviço e espera até 15 s por uma leitura publicada. A remoção para o serviço e só então
   apaga a pasta do auxiliar (se a remoção do serviço falhar, a pasta é preservada e o
   código é 11); **não** remove o PawnIO. Códigos de saída: 0, 2, 3, 4, 5, 6, 10, 11
@@ -282,5 +282,5 @@ Threads e responsabilidades:
   `WINHTTP_OPTION_REDIRECT_POLICY_NEVER` (resposta 3xx não é seguida, então coordenadas
   nunca são reenviadas a outro host); nenhum log persistente com IP ou coordenadas (apenas
   `OutputDebugStringW` para diagnóstico local).
-- `MONITOR_DE_BARRA_FAKE=1` e `MONITOR_DE_BARRA_CONFIG_DIR` isolam testes e demonstrações:
+- `WINTEMP_FAKE=1` e `WINTEMP_CONFIG_DIR` isolam testes e demonstrações:
   provedores falsos, registro em memória e pasta de configuração alternativa.

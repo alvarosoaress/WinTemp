@@ -1,7 +1,7 @@
 //! Protocolo de memória compartilhada entre o auxiliar de CPU e o app.
 //!
 //! O auxiliar publica uma estrutura de 32 bytes (`CpuTempShared`) em
-//! `Global\MonitorDeBarraCpuTemp_v1` usando um seqlock. Este módulo contém
+//! `Global\WinTempCpuTemp_v1` usando um seqlock. Este módulo contém
 //! apenas a codificação, a publicação e a decodificação sobre bytes; a
 //! criação da seção do Windows fica no auxiliar.
 
@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 
 /// Nome da seção compartilhada criada pelo serviço auxiliar.
-pub const SHARED_NAME: &str = "Global\\MonitorDeBarraCpuTemp_v1";
+pub const SHARED_NAME: &str = "Global\\WinTempCpuTemp_v1";
 /// Magia da estrutura compartilhada (`b"PCBM"` em memória little-endian).
 pub const CPU_SHARED_MAGIC: u32 = 0x4D42_4350;
 /// Versão atual do layout compartilhado.
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(CpuTempShared, temp_c_x10), 16);
         assert_eq!(std::mem::offset_of!(CpuTempShared, reserved), 20);
         assert_eq!(std::mem::offset_of!(CpuTempShared, updated_unix_ms), 24);
-        assert_eq!(SHARED_NAME, "Global\\MonitorDeBarraCpuTemp_v1");
+        assert_eq!(SHARED_NAME, "Global\\WinTempCpuTemp_v1");
         assert_eq!(CPU_SHARED_MAGIC, 0x4D42_4350);
         assert_eq!(CPU_SHARED_VERSION, 1);
     }

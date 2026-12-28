@@ -1,5 +1,5 @@
-//! Janela filha em camadas da faixa (`MonitorDeBarra.Strip`), dica
-//! (`MonitorDeBarra.Tip`) e menu nativo de contexto.
+//! Janela filha em camadas da faixa (`WinTemp.Strip`), dica
+//! (`WinTemp.Tip`) e menu nativo de contexto.
 //!
 //! A janela da faixa é criada diretamente com `parent = Shell_TrayWnd` (nunca
 //! `SetParent`), com `WS_CHILD | WS_CLIPSIBLINGS` e `WS_EX_LAYERED | WS_EX_NOACTIVATE`.
@@ -29,11 +29,11 @@ use crate::platform::taskbar::TaskbarEvent;
 use crate::platform::taskbar::host::{HostState, handle_strip_message};
 
 /// Classe da janela filha da faixa.
-pub const STRIP_CLASS: &str = "MonitorDeBarra.Strip";
+pub const STRIP_CLASS: &str = "WinTemp.Strip";
 /// Classe da janela da dica (tooltip).
-pub const TIP_CLASS: &str = "MonitorDeBarra.Tip";
+pub const TIP_CLASS: &str = "WinTemp.Tip";
 /// Título das janelas da faixa e da dica (aparece em ferramentas de inspeção).
-pub const WINDOW_TITLE: &str = "Monitor de Barra";
+pub const WINDOW_TITLE: &str = "WinTemp";
 
 /// Identificador do item "Abrir configurações" no menu de contexto.
 pub const MENU_OPEN_SETTINGS: usize = 1;
@@ -120,14 +120,14 @@ fn register_class(
     false
 }
 
-/// Registra a classe `MonitorDeBarra.Strip` (idempotente no processo).
+/// Registra a classe `WinTemp.Strip` (idempotente no processo).
 pub fn register_strip_class() -> bool {
-    register_class(w!("MonitorDeBarra.Strip"), strip_proc)
+    register_class(w!("WinTemp.Strip"), strip_proc)
 }
 
-/// Registra a classe `MonitorDeBarra.Tip` (idempotente no processo).
+/// Registra a classe `WinTemp.Tip` (idempotente no processo).
 pub fn register_tip_class() -> bool {
-    register_class(w!("MonitorDeBarra.Tip"), tip_proc)
+    register_class(w!("WinTemp.Tip"), tip_proc)
 }
 
 /// Cria a janela filha em camadas com `parent = taskbar` e guarda o estado em `GWLP_USERDATA`.
@@ -139,7 +139,7 @@ pub fn create_strip(taskbar: HWND, state_ptr: isize) -> windows::core::Result<HW
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE,
-            w!("MonitorDeBarra.Strip"),
+            w!("WinTemp.Strip"),
             PCWSTR(title.as_ptr()),
             WS_CHILD | WS_CLIPSIBLINGS,
             0,
@@ -167,7 +167,7 @@ pub fn create_tip() -> windows::core::Result<HWND> {
     unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            w!("MonitorDeBarra.Tip"),
+            w!("WinTemp.Tip"),
             PCWSTR(title.as_ptr()),
             WS_POPUP,
             0,
@@ -205,7 +205,7 @@ unsafe extern "system" fn orphan_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Destrói janelas `MonitorDeBarra.Strip` órfãs filhas da barra atual.
+/// Destrói janelas `WinTemp.Strip` órfãs filhas da barra atual.
 pub fn destroy_orphans(taskbar: HWND) {
     let search = OrphanSearch {
         class_name: STRIP_CLASS,
@@ -229,7 +229,7 @@ unsafe extern "system" fn top_level_orphan_proc(hwnd: HWND, lparam: LPARAM) -> B
     BOOL(1)
 }
 
-/// Destrói janelas `MonitorDeBarra.Tip` órfãs de topo (após reinício do Explorer).
+/// Destrói janelas `WinTemp.Tip` órfãs de topo (após reinício do Explorer).
 pub fn destroy_orphan_tips() {
     let class_name: &'static str = TIP_CLASS;
     unsafe {

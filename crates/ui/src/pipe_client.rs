@@ -181,13 +181,13 @@ fn reader_loop(mut reader: PipeReader, events: AsyncSender<ClientEvent>, closed:
             }
             Ok(UiServerMessage::ProtocolMismatch { supported }) => {
                 eprintln!(
-                    "monitor-de-barra-ui: protocolo incompatível; suportado pelo coordenador: {supported}"
+                    "WinTemp-ui: protocolo incompatível; suportado pelo coordenador: {supported}"
                 );
                 let _ = events.send_blocking(ClientEvent::Disconnected);
                 break;
             }
             Err(error) => {
-                eprintln!("monitor-de-barra-ui: pipe encerrado: {error}");
+                eprintln!("WinTemp-ui: pipe encerrado: {error}");
                 let _ = events.send_blocking(ClientEvent::Disconnected);
                 break;
             }
@@ -223,7 +223,7 @@ fn writer_loop(
             }
         };
         if let Err(error) = result {
-            eprintln!("monitor-de-barra-ui: falha ao escrever no pipe: {error}");
+            eprintln!("WinTemp-ui: falha ao escrever no pipe: {error}");
             closed.store(true, Ordering::SeqCst);
             let _ = events.try_send(ClientEvent::Disconnected);
             break;

@@ -571,10 +571,7 @@ mod cpu_client_real {
 
     fn unique_name(tag: &str) -> String {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-        format!(
-            "Local\\MonitorDeBarraCpuClient_{tag}_{}_{id}",
-            std::process::id()
-        )
+        format!("Local\\WinTempCpuClient_{tag}_{}_{id}", std::process::id())
     }
 
     /// Seção de memória compartilhada real no namespace `Local\`.

@@ -1,4 +1,4 @@
-//! Thread da barra: janela oculta `MonitorDeBarra.Host`, worker UIA, histerese de
+//! Thread da barra: janela oculta `WinTemp.Host`, worker UIA, histerese de
 //! colocação, janela da faixa, dica e interação.
 //!
 //! Regras da thread:
@@ -56,7 +56,7 @@ use crate::render::StripRender;
 use crate::render::strip_view::{BarTheme, StripLayout, StripModel};
 
 /// Classe da janela oculta que recebe mensagens da barra (TaskbarCreated, timer, energia).
-pub const HOST_CLASS: &str = "MonitorDeBarra.Host";
+pub const HOST_CLASS: &str = "WinTemp.Host";
 
 /// `WM_APP` da thread da barra: drena comandos do canal.
 const WM_APP_COMMAND: u32 = WM_APP + 40;
@@ -588,7 +588,7 @@ fn register_host_class() -> bool {
         hCursor: cursor,
         hbrBackground: HBRUSH::default(),
         lpszMenuName: PCWSTR::null(),
-        lpszClassName: w!("MonitorDeBarra.Host"),
+        lpszClassName: w!("WinTemp.Host"),
     };
     let atom = unsafe { RegisterClassW(&class) };
     atom != 0 || unsafe { GetLastError() } == ERROR_CLASS_ALREADY_EXISTS
@@ -598,11 +598,11 @@ fn create_host_window() -> windows::core::Result<HWND> {
     let Some(instance) = module_instance() else {
         return Err(windows::core::Error::from_thread());
     };
-    let title = "Monitor de Barra\0".encode_utf16().collect::<Vec<u16>>();
+    let title = "WinTemp\0".encode_utf16().collect::<Vec<u16>>();
     unsafe {
         CreateWindowExW(
             windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
-            w!("MonitorDeBarra.Host"),
+            w!("WinTemp.Host"),
             PCWSTR(title.as_ptr()),
             WS_OVERLAPPED,
             0,
@@ -627,7 +627,7 @@ fn host_thread(
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     if !register_host_class() {
-        crate::debug_log("faixa: RegisterClassW(MonitorDeBarra.Host) falhou");
+        crate::debug_log("faixa: RegisterClassW(WinTemp.Host) falhou");
         let _ = ready.send(0);
         return;
     }
@@ -645,10 +645,10 @@ fn host_thread(
 
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     if !strip::register_strip_class() {
-        crate::debug_log("faixa: RegisterClassW(MonitorDeBarra.Strip) falhou");
+        crate::debug_log("faixa: RegisterClassW(WinTemp.Strip) falhou");
     }
     if !strip::register_tip_class() {
-        crate::debug_log("faixa: RegisterClassW(MonitorDeBarra.Tip) falhou");
+        crate::debug_log("faixa: RegisterClassW(WinTemp.Tip) falhou");
     }
 
     let renderer = match StripRender::new() {

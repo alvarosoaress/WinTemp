@@ -475,7 +475,7 @@ fn module_file_name(vendor: CpuVendor) -> &'static str {
 }
 
 /// Ordem de procura dos módulos: `pawnio\` ao lado do executável (instalação
-/// em `%ProgramFiles%\Monitor de Barra\cpu-helper`), ao lado direto (pacote
+/// em `%ProgramFiles%\WinTemp\cpu-helper`), ao lado direto (pacote
 /// portátil), `..\..\helper\pawnio` (dev em `target\debug`) e `helper\pawnio`.
 fn module_candidates(exe_dir: &Path, file_name: &str) -> Vec<PathBuf> {
     vec![
@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn module_candidates_prefer_installed_pawnio_subfolder() {
-        let exe_dir = Path::new(r"C:\Program Files\Monitor de Barra\cpu-helper");
+        let exe_dir = Path::new(r"C:\Program Files\WinTemp\cpu-helper");
         let candidates = module_candidates(exe_dir, "AMDFamily17.bin");
         assert_eq!(
             candidates[0],

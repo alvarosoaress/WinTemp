@@ -998,10 +998,7 @@ pub(crate) fn render(
                 .justify_between()
                 .gap(px(8.0))
                 .flex_wrap()
-                .child(secondary(
-                    format!("Monitor de Barra {}", snapshot.version),
-                    palette,
-                ))
+                .child(secondary(format!("WinTemp {}", snapshot.version), palette))
                 .child(
                     div()
                         .flex()

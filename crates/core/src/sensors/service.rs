@@ -35,7 +35,7 @@ enum FakeCpuMode {
     Fixed(f32),
 }
 
-/// Fonte falsa de CPU para testes e para o modo `MONITOR_DE_BARRA_FAKE`.
+/// Fonte falsa de CPU para testes e para o modo `WINTEMP_FAKE`.
 ///
 /// `new` percorre o roteiro e repete o último item quando ele acaba;
 /// `constant` repete sempre o mesmo resultado; `fixed` devolve uma leitura

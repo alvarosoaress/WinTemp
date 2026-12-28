@@ -5,7 +5,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type -Namespace MonitorDeBarra -Name NativeIcon -MemberDefinition @'
+Add-Type -Namespace WinTemp -Name NativeIcon -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool DestroyIcon(System.IntPtr hIcon);
 '@
@@ -88,7 +88,7 @@ if (-not (Test-Path $icoPath)) {
                 $icon.Dispose()
             }
         } finally {
-            [MonitorDeBarra.NativeIcon]::DestroyIcon($hicon) | Out-Null
+            [WinTemp.NativeIcon]::DestroyIcon($hicon) | Out-Null
         }
     } finally {
         $bmp.Dispose()

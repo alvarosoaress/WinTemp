@@ -22,7 +22,7 @@ pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub const STARTUP_APPROVED_KEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 /// Nome do valor gravado nas duas chaves.
-pub const VALUE_NAME: &str = "MonitorDeBarra";
+pub const VALUE_NAME: &str = "WinTemp";
 /// Argumento que inicia o app em segundo plano sem abrir o painel.
 pub const AUTOSTART_FLAG: &str = "--autostart";
 
@@ -128,7 +128,7 @@ fn run_value_matches(value: &str, exe_path: &Path) -> bool {
 /// Diz se o app está habilitado para iniciar com o Windows, usando `ops`.
 ///
 /// Verdadeiro só quando o valor em `Run` aponta para `exe_path` com ` --autostart`
-/// e `StartupApproved\Run\MonitorDeBarra` não está marcado como desabilitado.
+/// e `StartupApproved\Run\WinTemp` não está marcado como desabilitado.
 pub fn is_enabled_with_ops(ops: &dyn RegistryOps, exe_path: &Path) -> bool {
     let Some(value) = ops.read_run_value(VALUE_NAME) else {
         return false;
@@ -352,7 +352,7 @@ struct FakeRegistryState {
     fail: Option<String>,
 }
 
-/// Registro em memória para testes e para `MONITOR_DE_BARRA_FAKE=1` (nunca toca `HKCU`).
+/// Registro em memória para testes e para `WINTEMP_FAKE=1` (nunca toca `HKCU`).
 #[derive(Debug, Clone, Default)]
 pub struct FakeRegistryOps {
     state: Arc<Mutex<FakeRegistryState>>,
@@ -454,22 +454,22 @@ mod tests {
     use super::*;
 
     fn exe_with_spaces() -> std::path::PathBuf {
-        std::path::PathBuf::from(r"C:\Program Files\Monitor de Barra\monitor-de-barra.exe")
+        std::path::PathBuf::from(r"C:\Program Files\WinTemp\WinTemp.exe")
     }
 
     fn exe_plain() -> std::path::PathBuf {
-        std::path::PathBuf::from(r"C:\Apps\monitor-de-barra\monitor-de-barra.exe")
+        std::path::PathBuf::from(r"C:\Apps\WinTemp\WinTemp.exe")
     }
 
     #[test]
     fn command_line_quotes_paths_with_spaces_and_appends_flag() {
         assert_eq!(
             command_line(&exe_with_spaces()),
-            r#""C:\Program Files\Monitor de Barra\monitor-de-barra.exe" --autostart"#
+            r#""C:\Program Files\WinTemp\WinTemp.exe" --autostart"#
         );
         assert_eq!(
             command_line(&exe_plain()),
-            r"C:\Apps\monitor-de-barra\monitor-de-barra.exe --autostart"
+            r"C:\Apps\WinTemp\WinTemp.exe --autostart"
         );
     }
 
@@ -489,7 +489,7 @@ mod tests {
         let slashes = FakeRegistryOps::new();
         slashes.set_run(
             VALUE_NAME,
-            Some(r#"c:/apps/monitor-de-barra/monitor-de-barra.exe --autostart"#),
+            Some(r#"c:/apps/WinTemp/WinTemp.exe --autostart"#),
         );
         assert!(is_enabled_with_ops(&slashes, &exe_plain()));
 
@@ -500,7 +500,7 @@ mod tests {
         let other = FakeRegistryOps::new();
         other.set_run(
             VALUE_NAME,
-            Some(&command_line(Path::new(r"C:\Outro\monitor-de-barra.exe"))),
+            Some(&command_line(Path::new(r"C:\Outro\WinTemp.exe"))),
         );
         assert!(!is_enabled_with_ops(&other, &exe));
 
@@ -566,7 +566,7 @@ mod tests {
     fn set_true_writes_run_and_clears_startup_approved() {
         let ops = FakeRegistryOps::new();
         let exe = exe_with_spaces();
-        ops.set_run(VALUE_NAME, Some(r"C:\Antigo\monitor-de-barra.exe"));
+        ops.set_run(VALUE_NAME, Some(r"C:\Antigo\WinTemp.exe"));
         ops.set_startup_approved(VALUE_NAME, Some(&[0x03, 0, 0, 0]));
 
         set_with_ops(&ops, true, &exe).expect("set(true)");

@@ -1,6 +1,6 @@
-//! Auxiliar opcional de temperatura da CPU (`monitor-cputemp.exe`).
+//! Auxiliar opcional de temperatura da CPU (`WinTemp-cputemp.exe`).
 //!
-//! Sem argumentos roda como serviço Windows `MonitorDeBarraCpu`. Com `--once`
+//! Sem argumentos roda como serviço Windows `WinTempCpu`. Com `--once`
 //! faz uma leitura de diagnóstico e imprime uma linha em stdout:
 //! `OK <temp> <fonte>` ou `ERRO <motivo>`, saindo com código diferente de zero
 //! quando a leitura não está disponível.
@@ -17,7 +17,7 @@ fn main() {
         [] => run_service_mode(),
         [arg] if arg.to_str() == Some("--once") => run_once(),
         _ => {
-            eprintln!("uso: monitor-cputemp [--once]");
+            eprintln!("uso: WinTemp-cputemp [--once]");
             std::process::exit(2);
         }
     }

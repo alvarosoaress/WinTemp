@@ -120,7 +120,7 @@ fn winhttp_local_gets_json() {
         "{request}"
     );
     assert!(
-        lower.contains("user-agent: monitordebarra/0.1 (windows)"),
+        lower.contains("user-agent: wintemp/0.1 (windows)"),
         "{request}"
     );
     assert!(lower.contains("accept: application/json"), "{request}");

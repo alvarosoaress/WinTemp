@@ -1,4 +1,4 @@
-//! Instância única por sessão: mutex `Local\MonitorDeBarra.Instance` e aviso à janela de controle.
+//! Instância única por sessão: mutex `Local\WinTemp.Instance` e aviso à janela de controle.
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use windows::core::PCWSTR;
 
 use crate::control::{CONTROL_CLASS_NAME, WM_APP_OPEN_PANEL};
 
-const MUTEX_NAME: &str = r"Local\MonitorDeBarra.Instance";
+const MUTEX_NAME: &str = r"Local\WinTemp.Instance";
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -41,7 +41,7 @@ pub struct SecondaryHandled;
 /// Garante que só uma instância rode por sessão.
 ///
 /// Se já houver uma instância primária, uma segunda instância sem `silent` procura a janela
-/// `MonitorDeBarra.Control` por até 2 s, libera o foco para o processo dela e envia
+/// `WinTemp.Control` por até 2 s, libera o foco para o processo dela e envia
 /// `WM_APP_OPEN_PANEL`. Com `silent`, só sai.
 pub fn ensure_primary(silent: bool) -> Result<PrimaryGuard, SecondaryHandled> {
     let name: Vec<u16> = MUTEX_NAME

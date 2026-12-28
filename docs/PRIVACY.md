@@ -1,6 +1,6 @@
 # Privacidade
 
-O Monitor de Barra não tem telemetria, analytics, conta de usuário nem histórico de
+O WinTemp não tem telemetria, analytics, conta de usuário nem histórico de
 localização. As leituras de GPU e CPU ficam na memória e não saem do computador. O app só
 faz rede para o clima, a localização por IP escolhida por você e a busca de cidades, nos
 domínios listados abaixo. Fora disso, só há duas ações iniciadas por você: clicar em um
@@ -9,7 +9,7 @@ que consulta as fontes configuradas nele).
 
 ## Dados locais
 
-Pasta padrão: `%LOCALAPPDATA%\MonitorDeBarra` (a variável `MONITOR_DE_BARRA_CONFIG_DIR`
+Pasta padrão: `%LOCALAPPDATA%\WinTemp` (a variável `WINTEMP_CONFIG_DIR`
 pode apontar para outra pasta).
 
 | Arquivo | Conteúdo | Observações |
@@ -22,7 +22,7 @@ pode apontar para outra pasta).
 A escolha de monitor e as distâncias da faixa por monitor ficam só no `config.json` local
 e não saem do computador.
 
-O processo `monitor-de-barra.exe` também emite mensagens curtas de diagnóstico via
+O processo `WinTemp.exe` também emite mensagens curtas de diagnóstico via
 `OutputDebugStringW` (depurador do Windows). Elas não são gravadas em arquivo pelo app e
 não incluem IP, URLs com coordenadas nem corpos de resposta.
 
@@ -32,22 +32,22 @@ cache. O endereço IP não é gravado em lugar nenhum. A localização manual ve
 cidades e tem a precisão da cidade, não a sua posição exata.
 
 **Registro do Windows:** o app só mexe em
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MonitorDeBarra` e em
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\MonitorDeBarra`
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinTemp` e em
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\WinTemp`
 quando você liga ou desliga “Iniciar com o Windows” (no modo fake nada disso é tocado).
 Ele lê `SystemUsesLightTheme` em `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
 para acompanhar o tema claro/escuro da barra.
 
-**Auxiliar de CPU (opcional):** quando instalado, cria o serviço `MonitorDeBarraCpu`, a
-pasta `%ProgramFiles%\Monitor de Barra\cpu-helper` (executável e módulos PawnIO) e a
-memória compartilhada `Global\MonitorDeBarraCpuTemp_v1`, que contém apenas status,
+**Auxiliar de CPU (opcional):** quando instalado, cria o serviço `WinTempCpu`, a
+pasta `%ProgramFiles%\WinTemp\cpu-helper` (executável e módulos PawnIO) e a
+memória compartilhada `Global\WinTempCpuTemp_v1`, que contém apenas status,
 temperatura em décimos de grau e horário da leitura — nenhum dado pessoal. O PawnIO é
 instalado pelo `winget` (`namazso.PawnIO`) e não é removido pelo app.
 
 ## Chamadas de rede
 
 Todas usam HTTPS via WinHTTP do sistema (proxy configurado no Windows é respeitado), com
-`User-Agent: MonitorDeBarra/0.1 (Windows)` e `Accept: application/json`. Redirecionamentos
+`User-Agent: WinTemp/0.1 (Windows)` e `Accept: application/json`. Redirecionamentos
 são desabilitados (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`): uma resposta 3xx não é seguida,
 então a URL com coordenadas nunca é reenviada a outro host. O corpo da resposta é limitado
 a 512 KiB e as requisições têm timeout total de 8 s.
@@ -72,9 +72,9 @@ Explorer. Ao ativar o auxiliar de CPU, o `winget` é executado pelo Windows e co
 fontes configuradas nele para instalar o pacote oficial `namazso.PawnIO`; o Monitor de
 Barra não baixa executáveis de terceiros.
 
-**Processo do painel:** `monitor-de-barra-ui.exe` não acessa disco, registro nem rede.
+**Processo do painel:** `WinTemp-ui.exe` não acessa disco, registro nem rede.
 Ele conversa apenas pelo named pipe do usuário atual
-(`\\.\pipe\MonitorDeBarra.Ui.v1.<SID>`) com o coordenador, que valida e executa cada
+(`\\.\pipe\WinTemp.Ui.v1.<SID>`) com o coordenador, que valida e executa cada
 comando. O pipe aceita só `SYSTEM` e o usuário atual, rejeita clientes remotos e confere
 protocolo e PID do filho.
 
@@ -86,13 +86,13 @@ Não há servidor próprio nem retenção remota. Localmente:
   grava `location.type = "unset"`; o app para de consultar clima e provedores de IP até
   você escolher outra localização. Para trocar de IP para manual, escolha “Escolher
   cidade” e selecione um lugar.
-- **Cache de clima e localização por IP:** apague `%LOCALAPPDATA%\MonitorDeBarra\weather-cache.json`
+- **Cache de clima e localização por IP:** apague `%LOCALAPPDATA%\WinTemp\weather-cache.json`
   com o app fechado, ou “Limpar localização” e depois apague o arquivo. O lugar de IP
   também fica em `config.json` enquanto estiver selecionado.
 - **Configuração:** feche o app e apague `config.json`, `config.json.bak` e eventual
-  `config.corrompido-*.json` (ou a pasta inteira `%LOCALAPPDATA%\MonitorDeBarra`). O app
+  `config.corrompido-*.json` (ou a pasta inteira `%LOCALAPPDATA%\WinTemp`). O app
   volta aos padrões.
-- **Logs:** apague `%LOCALAPPDATA%\MonitorDeBarra\logs` ou a pasta inteira. “Abrir logs”
+- **Logs:** apague `%LOCALAPPDATA%\WinTemp\logs` ou a pasta inteira. “Abrir logs”
   no painel só abre essa pasta; o app não limpa logs sozinho.
 - **Auxiliar de CPU e serviço:** veja `docs/UNINSTALL.md` (na pasta do app, se você
   ativou o auxiliar). O PawnIO permanece instalado e pode ser removido com

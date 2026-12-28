@@ -1,9 +1,9 @@
 # Desempenho — build final v0.1.0 (pós-correção de desempenho)
 
 **Data das medições:** 28/12/2026, horário local (UTC-03:00)
-**Build medida:** Monitor de Barra 0.1.0 com a correção de desempenho sobre `a3bf62c`
-(D2D em modo software na faixa e na bandeja + leitura UIA em cache); `monitor-de-barra.exe`
-2.273.280 bytes, `monitor-de-barra-ui.exe` 15.203.328 bytes, `monitor-cputemp.exe`
+**Build medida:** WinTemp 0.1.0 com a correção de desempenho sobre `a3bf62c`
+(D2D em modo software na faixa e na bandeja + leitura UIA em cache); `WinTemp.exe`
+2.273.280 bytes, `WinTemp-ui.exe` 15.203.328 bytes, `WinTemp-cputemp.exe`
 233.984 bytes (release).
 **Sistema:** Windows 11 Pro 10.0.26300 (x64), 2560×1440, taxa de atualização do monitor
 180 Hz (`Win32_VideoController.CurrentRefreshRate`).
@@ -19,7 +19,7 @@ powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds 20 -O
 powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds 20 -OpenAttempts 5 -Fake -ConfigDir "$env:TEMP\mdb-perf-fake"
 ```
 
-O script inicia `monitor-de-barra.exe --hidden`, mede o núcleo por 20 s (amostras a cada
+O script inicia `WinTemp.exe --hidden`, mede o núcleo por 20 s (amostras a cada
 500 ms), abre e fecha o painel 5 vezes pela segunda instância e mantém a primeira abertura
 aberta por 5 s para medir memória e CPU ociosas do painel. `*_private_mb_*` usa
 `PrivateMemorySize64`; `*_working_set_mb_*` usa `WorkingSet64`; a CPU é
@@ -108,7 +108,7 @@ Evidência em release:
   núcleo `--hidden` (fake, após 4 s): `windows.storage.dll` (9,19 MB de imagem),
   `shell32.dll` (8,18), `d2d1.dll` (6,78), `D3D10Warp.dll` (5,97), `uiautomationcore.dll`
   (4,33), `KERNELBASE.dll` (4,22), `combase.dll` (3,82), `ntdll.dll` (2,54), `dwrite.dll`
-  (2,54), `d3d11.dll` (2,49), `monitor-de-barra.exe` (2,27) e outros menores. Nenhum
+  (2,54), `d3d11.dll` (2,49), `WinTemp.exe` (2,27) e outros menores. Nenhum
   `nvwgf2umx.dll`.
 
 O ganho de memória privada do núcleo foi de ~62–65 MB para ~8,1–8,5 MB; o working set caiu

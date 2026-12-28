@@ -1,5 +1,5 @@
 //! Cliente somente leitura da memória compartilhada publicada pelo auxiliar
-//! de CPU (`Global\MonitorDeBarraCpuTemp_v1`).
+//! de CPU (`Global\WinTempCpuTemp_v1`).
 //!
 //! O `CpuClient` mantém o handle da seção aberto com `FILE_MAP_READ`; cada
 //! `read` mapeia uma view, copia os 32 bytes, desmapeia e valida com o
@@ -19,7 +19,7 @@ pub struct CpuClient {
 unsafe impl Send for CpuClient {}
 
 impl CpuClient {
-    /// Abre a seção de produção `Global\MonitorDeBarraCpuTemp_v1` somente
+    /// Abre a seção de produção `Global\WinTempCpuTemp_v1` somente
     /// para leitura. Seção ausente vira [`CpuIpcError::NotCreated`].
     pub fn open() -> Result<Self, CpuIpcError> {
         Self::open_named(SHARED_NAME)

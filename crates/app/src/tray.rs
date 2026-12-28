@@ -47,7 +47,7 @@ pub const MENU_ID_REFRESH: usize = 5;
 pub const MENU_ID_EXIT: usize = 6;
 
 const ICON_RESOURCE_ID: usize = 1;
-const MAIN_TOOLTIP: &str = "Monitor de Barra";
+const MAIN_TOOLTIP: &str = "WinTemp";
 
 /// Identificador estável (1..=5) de cada ícone da bandeja.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -792,7 +792,7 @@ mod tests {
             assert_eq!(ids(&plan), vec![TrayIconId::Main], "{placement:?}");
             assert_eq!(uids(&plan), vec![1]);
             assert_eq!(kinds(&plan), vec![TrayIconKind::Main]);
-            assert_eq!(plan.icons[0].tooltip, "Monitor de Barra");
+            assert_eq!(plan.icons[0].tooltip, "WinTemp");
         }
     }
 

@@ -52,8 +52,8 @@ pub const KNOWN_CLASSES: &[&str] = &[
     "TrayClockWClass",
     "TrayButton",
     "TrayShowDesktopButtonWClass",
-    "MonitorDeBarra.Strip",
-    "MonitorDeBarra.Tip",
+    "WinTemp.Strip",
+    "WinTemp.Tip",
 ];
 
 /// Elemento UIA já convertido para coordenadas de cliente da barra.
@@ -864,8 +864,8 @@ mod tests {
         let elements = vec![
             button("App1", 48, 1413),
             button("SystemTrayIcon", 2142, 2174),
-            raw("Strip", "MonitorDeBarra.Strip", BUTTON, 1500, 1600),
-            raw("Tip", "MonitorDeBarra.Tip", BUTTON, 1600, 1700),
+            raw("Strip", "WinTemp.Strip", BUTTON, 1500, 1600),
+            raw("Tip", "WinTemp.Tip", BUTTON, 1600, 1700),
             raw("Worker", "WorkerW", BUTTON, 1700, 1800),
             button("Empty", 1900, 1900),
             RawElement {
@@ -884,8 +884,8 @@ mod tests {
         let foreign = vec![
             ("WirelessBatteryWidget".to_owned(), rect(2085, 2142)),
             ("WorkerW".to_owned(), rect(1800, 1900)),
-            ("MonitorDeBarra.Strip".to_owned(), rect(1860, 1900)),
-            ("MonitorDeBarra.Tip".to_owned(), rect(1900, 1950)),
+            ("WinTemp.Strip".to_owned(), rect(1860, 1900)),
+            ("WinTemp.Tip".to_owned(), rect(1900, 1950)),
             (
                 "Invisible".to_owned(),
                 Rect {
@@ -976,11 +976,11 @@ mod tests {
             "TrayClockWClass",
             "TrayButton",
             "TrayShowDesktopButtonWClass",
-            "MonitorDeBarra.Strip",
+            "WinTemp.Strip",
         ] {
             assert!(is_known_class(class_name), "{class_name}");
         }
-        assert!(is_known_class("MonitorDeBarra.Tip"));
+        assert!(is_known_class("WinTemp.Tip"));
         assert!(!is_known_class("WirelessBatteryWidget"));
     }
 

@@ -109,7 +109,7 @@ pub struct PanelController {
 impl PanelController {
     /// Cria o job object com `KILL_ON_JOB_CLOSE` e inicia a thread de controle do painel.
     ///
-    /// `ui_exe` é o caminho do `monitor-de-barra-ui.exe` ao lado do executável principal.
+    /// `ui_exe` é o caminho do `WinTemp-ui.exe` ao lado do executável principal.
     /// Eventos de conexão/mensagem/desconexão chegam por `events`.
     pub fn start(ui_exe: &Path, events: Sender<PanelEvent>) -> Result<Self, PanelError> {
         let job = create_kill_on_close_job().map_err(PanelError::JobObject)?;
@@ -570,7 +570,7 @@ mod tests {
     use super::*;
 
     fn unique_name(label: &str) -> String {
-        format!("MonitorDeBarra.AppTest.{}.{label}", process::id())
+        format!("WinTemp.AppTest.{}.{label}", process::id())
     }
 
     #[test]
@@ -698,19 +698,19 @@ mod tests {
 
     #[test]
     fn default_command_line_omits_tab_and_explicit_tab_wins() {
-        let ui_exe = Path::new(r"C:\Program Files\Monitor de Barra\monitor-de-barra-ui.exe");
+        let ui_exe = Path::new(r"C:\Program Files\WinTemp\WinTemp-ui.exe");
 
         let default_line = command_line_text(ui_exe, None);
         assert_eq!(
             default_line,
-            "\"C:\\Program Files\\Monitor de Barra\\monitor-de-barra-ui.exe\""
+            "\"C:\\Program Files\\WinTemp\\WinTemp-ui.exe\""
         );
         assert!(!default_line.contains("--tab"));
         assert_eq!(command_line_tab(ui_exe, None), None);
 
         assert_eq!(
             command_line_text(ui_exe, Some(PanelTab::Panel)),
-            "\"C:\\Program Files\\Monitor de Barra\\monitor-de-barra-ui.exe\" --tab painel"
+            "\"C:\\Program Files\\WinTemp\\WinTemp-ui.exe\" --tab painel"
         );
         assert_eq!(
             command_line_tab(ui_exe, Some(PanelTab::Panel)),
@@ -730,7 +730,7 @@ mod tests {
     fn default_panel_command_line_resolves_climate_on_first_run_and_panel_after_setup() {
         use monitor_core::config::{Config, LocationSetting};
 
-        let ui_exe = Path::new(r"C:\Program Files\Monitor de Barra\monitor-de-barra-ui.exe");
+        let ui_exe = Path::new(r"C:\Program Files\WinTemp\WinTemp-ui.exe");
         let first_run_config = Config::default();
         let first_run = matches!(first_run_config.weather.location, LocationSetting::Unset);
         assert!(first_run);

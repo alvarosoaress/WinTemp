@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Output,
-    [string]$Title = "Monitor de Barra",
+    [string]$Title = "WinTemp",
     [int]$MinWidth = 400,
     [int]$MinHeight = 300,
     [int]$DelayMs = 350,

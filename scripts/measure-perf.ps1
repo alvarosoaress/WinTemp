@@ -1,11 +1,11 @@
 # Mede o consumo do processo principal e do painel GPUI em release.
 # Devolve um unico objeto JSON no stdout. Requer build release em target\release e
-# nenhuma instancia anterior do Monitor de Barra em execucao.
+# nenhuma instancia anterior do WinTemp em execucao.
 #
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 [-Seconds 20] [-OpenAttempts 5] [-Fake] [-ConfigDir <pasta>]
-#   -Fake       usa MONITOR_DE_BARRA_FAKE=1 (provedores falsos, sem rede)
-#   -ConfigDir  usa uma pasta de configuracao isolada via MONITOR_DE_BARRA_CONFIG_DIR
-# Sem -ConfigDir, vale o ambiente atual (por padrao %LOCALAPPDATA%\MonitorDeBarra).
+#   -Fake       usa WINTEMP_FAKE=1 (provedores falsos, sem rede)
+#   -ConfigDir  usa uma pasta de configuracao isolada via WINTEMP_CONFIG_DIR
+# Sem -ConfigDir, vale o ambiente atual (por padrao %LOCALAPPDATA%\WinTemp).
 
 param(
     [ValidateRange(4, 600)]
@@ -40,10 +40,10 @@ public static class MonitorPerfNative
 
 $root = Split-Path -Parent $PSScriptRoot
 $releaseDir = Join-Path $root 'target\release'
-$coreExe = Join-Path $releaseDir 'monitor-de-barra.exe'
-$uiProcessName = 'monitor-de-barra-ui'
-$coreProcessName = 'monitor-de-barra'
-$controlClass = 'MonitorDeBarra.Control'
+$coreExe = Join-Path $releaseDir 'WinTemp.exe'
+$uiProcessName = 'WinTemp-ui'
+$coreProcessName = 'WinTemp'
+$controlClass = 'WinTemp.Control'
 $wmClose = 0x0010
 $mb = 1MB
 
@@ -51,7 +51,7 @@ if (-not (Test-Path -LiteralPath $coreExe)) {
     throw "Executável não encontrado: $coreExe. Rode cargo build --release -p monitor-de-barra -p monitor-de-barra-ui."
 }
 if (Get-Process -Name $coreProcessName -ErrorAction SilentlyContinue) {
-    throw "Já existe monitor-de-barra.exe em execução. Feche-o antes de medir."
+    throw "Já existe WinTemp.exe em execução. Feche-o antes de medir."
 }
 
 function Get-UiProcesses {
@@ -78,13 +78,13 @@ function Get-RefreshRateHz {
     return $null
 }
 
-$previousFake = $env:MONITOR_DE_BARRA_FAKE
-$previousConfigDir = $env:MONITOR_DE_BARRA_CONFIG_DIR
-if ($Fake) { $env:MONITOR_DE_BARRA_FAKE = '1' }
+$previousFake = $env:WINTEMP_FAKE
+$previousConfigDir = $env:WINTEMP_CONFIG_DIR
+if ($Fake) { $env:WINTEMP_FAKE = '1' }
 if ($ConfigDir) {
     $resolvedConfigDir = [System.IO.Path]::GetFullPath($ConfigDir)
     New-Item -ItemType Directory -Force -Path $resolvedConfigDir | Out-Null
-    $env:MONITOR_DE_BARRA_CONFIG_DIR = $resolvedConfigDir
+    $env:WINTEMP_CONFIG_DIR = $resolvedConfigDir
 }
 
 $script:corePid = $null
@@ -255,8 +255,8 @@ try {
     } else {
         $result.ui_cpu_percent_open_idle_60hz = $null
     }
-    $result.fake_mode = ($env:MONITOR_DE_BARRA_FAKE -eq '1')
-    $result.config_dir = $env:MONITOR_DE_BARRA_CONFIG_DIR
+    $result.fake_mode = ($env:WINTEMP_FAKE -eq '1')
+    $result.config_dir = $env:WINTEMP_CONFIG_DIR
     $result.captured_at = (Get-Date).ToString('o')
 }
 finally {
@@ -276,8 +276,8 @@ finally {
     Get-UiProcesses | ForEach-Object {
         try { $_.Kill() } catch { }
     }
-    $env:MONITOR_DE_BARRA_FAKE = $previousFake
-    $env:MONITOR_DE_BARRA_CONFIG_DIR = $previousConfigDir
+    $env:WINTEMP_FAKE = $previousFake
+    $env:WINTEMP_CONFIG_DIR = $previousConfigDir
 }
 
 $result | ConvertTo-Json -Depth 4

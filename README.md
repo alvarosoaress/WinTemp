@@ -1,4 +1,4 @@
-# Monitor de Barra
+# WinTemp
 
 A portable Windows app that shows GPU temperature, CPU temperature (optional), and current
 weather in a compact strip on the taskbar. When the taskbar has no room, the data moves to
@@ -133,13 +133,13 @@ GPU and weather work without the helper. Without it, CPU shows `—` and the pan
 that the helper is not installed.
 
 - **Enable:** in **System**, click **Enable CPU reading**. The app requests UAC and runs
-  `monitor-de-barra.exe --cpu-setup`.
+  `WinTemp.exe --cpu-setup`.
 - If PawnIO is missing, `winget` installs the official `namazso.PawnIO` package. The helper
-  and modules are copied to `%ProgramFiles%\Monitor de Barra\cpu-helper`.
-- The `MonitorDeBarraCpu` service runs as `LocalSystem`, starts with Windows, and publishes
+  and modules are copied to `%ProgramFiles%\WinTemp\cpu-helper`.
+- The `WinTempCpu` service runs as `LocalSystem`, starts with Windows, and publishes
   CPU temperature every 3 seconds.
 - **Remove:** in **System**, click **Remove helper** and confirm. The app requests UAC and
-  runs `monitor-de-barra.exe --cpu-remove`. The service and helper folder are removed; the
+  runs `WinTemp.exe --cpu-remove`. The service and helper folder are removed; the
   PawnIO driver stays installed.
 - To remove PawnIO afterwards, run `winget uninstall --id namazso.PawnIO --exact` if no
   other program depends on it.
@@ -150,7 +150,7 @@ that the helper is not installed.
 ### Privacy
 
 - No account, telemetry, analytics, or history.
-- Configuration, weather cache, and logs live in `%LOCALAPPDATA%\MonitorDeBarra`.
+- Configuration, weather cache, and logs live in `%LOCALAPPDATA%\WinTemp`.
 - The panel does not read disk, registry, or network. It talks to the main process over a
   named pipe restricted to the current user.
 - The full list of network calls and how to delete each piece of data is in
@@ -180,12 +180,12 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
 
-The packaging script creates `dist\monitor-de-barra-v0.1.0-win-x64.zip`. Main contents:
+The packaging script creates `dist\WinTemp-v0.1.0-win-x64.zip`. Main contents:
 
 ```text
-monitor-de-barra.exe       main process (native Win32)
-monitor-de-barra-ui.exe    settings panel (GPUI, opened on demand)
-monitor-cputemp.exe        optional CPU temperature helper
+WinTemp.exe                main process (native Win32)
+WinTemp-ui.exe             settings panel (GPUI, opened on demand)
+WinTemp-cputemp.exe        optional CPU temperature helper
 pawnio\                    AMDFamily17.bin, IntelMSR.bin, COPYING, and NOTICE.md
 licenses\                  third-party licenses and INDEX.md
 README.md, LICENSE, THIRD-PARTY-NOTICES.md
@@ -196,7 +196,7 @@ docs\                      technical docs, privacy, testing, and screenshots
 
 1. Extract the zip into a folder of your choice.
 2. Keep the three executables and the `pawnio\` folder together.
-3. Run `monitor-de-barra.exe`.
+3. Run `WinTemp.exe`.
 
 Without arguments, the app starts in the background and opens the panel. Available flags:
 
@@ -208,7 +208,7 @@ Without arguments, the app starts in the background and opens the panel. Availab
 --cpu-remove                   remove the CPU helper (internal, requests UAC)
 ```
 
-Do not run `monitor-de-barra-ui.exe` directly. It only connects to the main process; without
+Do not run `WinTemp-ui.exe` directly. It only connects to the main process; without
 it, a warning appears and the process exits.
 
 The executables are unsigned in this version. SmartScreen may show a warning on first run.
@@ -253,7 +253,7 @@ entry and starts with `--autostart`, without opening the panel.
 - **Update:** close the app, replace the files with the new version, and open it again.
   There is no installer or folder migration.
 - **Remove the app:** close the app, delete the extracted folder, and remove
-  `%LOCALAPPDATA%\MonitorDeBarra` if you want to delete its data. If the CPU helper is
+  `%LOCALAPPDATA%\WinTemp` if you want to delete its data. If the CPU helper is
   installed, remove it from the panel first or follow
   [docs/UNINSTALL.md](docs/UNINSTALL.md).
 
@@ -277,7 +277,7 @@ Repository scripts:
 # fmt, clippy, workspace tests, and release build; stops at the first failure.
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Builds dist\stage and creates dist\monitor-de-barra-v0.1.0-win-x64.zip.
+# Builds dist\stage and creates dist\WinTemp-v0.1.0-win-x64.zip.
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 
 # Safe smoke test in fake mode with a temporary folder: strip, panel, job object, exit.
@@ -289,14 +289,14 @@ powershell -ExecutionPolicy Bypass -File scripts/measure-perf.ps1 -Seconds 20 -O
 
 ### Demo mode
 
-Set `MONITOR_DE_BARRA_FAKE=1` to use fake data: GPU 45 °C, CPU 52 °C, and weather 28 °C,
-with no network. Use `MONITOR_DE_BARRA_CONFIG_DIR` to point to a temporary folder. In this
+Set `WINTEMP_FAKE=1` to use fake data: GPU 45 °C, CPU 52 °C, and weather 28 °C,
+with no network. Use `WINTEMP_CONFIG_DIR` to point to a temporary folder. In this
 mode the app does not change the real registry.
 
 ```powershell
-$env:MONITOR_DE_BARRA_FAKE = '1'
-$env:MONITOR_DE_BARRA_CONFIG_DIR = "$env:TEMP\mdb-demo"
-.\target\release\monitor-de-barra.exe
+$env:WINTEMP_FAKE = '1'
+$env:WINTEMP_CONFIG_DIR = "$env:TEMP\mdb-demo"
+.\target\release\WinTemp.exe
 ```
 
 ## Repository layout
@@ -365,7 +365,7 @@ The full test matrix, items covered by fakes, and pending manual validations are
   set, check your connection and use **Refresh now**.
 - **The strip disappeared:** the app may have switched to tray fallback. Click the tray
   icon or choose **On the taskbar** in **System → Indicators position**.
-- **The panel does not open:** check that the main `monitor-de-barra.exe` process is running.
+- **The panel does not open:** check that the main `WinTemp.exe` process is running.
   The panel does not work on its own.
 - **SmartScreen warning:** the binaries are unsigned. Confirm that you downloaded the zip
   from the correct source before running it.

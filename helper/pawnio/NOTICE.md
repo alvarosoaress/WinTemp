@@ -36,7 +36,7 @@ a licença.
 O driver PawnIO em si não é embutido nem redistribuído por este projeto. Ele
 é instalado à parte pelo usuário, pelo pacote oficial indicado em
 <https://pawnio.eu> (`winget install --id namazso.PawnIO`). O código do
-Monitor de Barra conversa com o driver apenas pela interface de IOCTL do
+WinTemp conversa com o driver apenas pela interface de IOCTL do
 dispositivo, e não é derivado do código-fonte do PawnIO nem de outros
 monitores.
 

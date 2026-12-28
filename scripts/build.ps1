@@ -1,4 +1,4 @@
-# Build oficial do Monitor de Barra: confere fxc.exe, roda fmt, clippy, testes e
+# Build oficial do WinTemp: confere fxc.exe, roda fmt, clippy, testes e
 # compila o workspace em release. Para no primeiro passo que falhar.
 #
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/build.ps1
@@ -90,7 +90,7 @@ try {
 
     Write-Host ""
     Write-Host 'BUILD PASS: fmt, clippy, testes e release concluidos.'
-    foreach ($exe in @('monitor-de-barra.exe', 'monitor-de-barra-ui.exe', 'monitor-cputemp.exe')) {
+    foreach ($exe in @('WinTemp.exe', 'WinTemp-ui.exe', 'WinTemp-cputemp.exe')) {
         $path = Join-Path $root "target\release\$exe"
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             Write-Host "[FAIL] executavel ausente: $path" -ForegroundColor Red

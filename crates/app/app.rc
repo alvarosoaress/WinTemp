@@ -11,12 +11,12 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "Monitor de Barra"
-      VALUE "FileDescription", "Monitor de Barra"
+      VALUE "CompanyName", "WinTemp"
+      VALUE "FileDescription", "WinTemp"
       VALUE "FileVersion", "0.1.0"
-      VALUE "InternalName", "monitor-de-barra"
-      VALUE "OriginalFilename", "monitor-de-barra.exe"
-      VALUE "ProductName", "Monitor de Barra"
+      VALUE "InternalName", "WinTemp"
+      VALUE "OriginalFilename", "WinTemp.exe"
+      VALUE "ProductName", "WinTemp"
       VALUE "ProductVersion", "0.1.0"
     END
   END

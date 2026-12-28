@@ -1,5 +1,5 @@
-//! Serviço Windows `MonitorDeBarraCpu`: lê a temperatura a cada 3 s e publica
-//! na seção de memória compartilhada `Global\MonitorDeBarraCpuTemp_v1`.
+//! Serviço Windows `WinTempCpu`: lê a temperatura a cada 3 s e publica
+//! na seção de memória compartilhada `Global\WinTempCpuTemp_v1`.
 //!
 //! A seção é criada com SDDL `D:P(A;;GA;;;SY)(A;;GR;;;IU)`: SYSTEM tem
 //! controle total e usuários interativos têm somente leitura.
@@ -25,7 +25,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 use crate::pawnio::{OwnedHandle, SecurityAttributes, read_cpu_temp, to_wide, win32_code};
 
 /// Nome do serviço no Gerenciador de Serviços (SCM).
-pub const SERVICE_NAME: &str = "MonitorDeBarraCpu";
+pub const SERVICE_NAME: &str = "WinTempCpu";
 /// SDDL da seção compartilhada: SYSTEM com GA, usuários interativos com GR.
 pub const SHARED_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GR;;;IU)";
 const PUBLISH_INTERVAL_MS: u32 = 3_000;
@@ -262,7 +262,7 @@ mod tests {
     fn unique_test_name(prefix: &str) -> String {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         format!(
-            "Local\\MonitorDeBarraCpuTemp{prefix}_{}_{}",
+            "Local\\WinTempCpuTemp{prefix}_{}_{}",
             std::process::id(),
             id
         )
@@ -270,8 +270,8 @@ mod tests {
 
     #[test]
     fn service_name_and_sddl_match_spec() {
-        assert_eq!(SERVICE_NAME, "MonitorDeBarraCpu");
-        assert_eq!(SHARED_NAME, "Global\\MonitorDeBarraCpuTemp_v1");
+        assert_eq!(SERVICE_NAME, "WinTempCpu");
+        assert_eq!(SHARED_NAME, "Global\\WinTempCpuTemp_v1");
         assert_eq!(SHARED_SDDL, "D:P(A;;GA;;;SY)(A;;GR;;;IU)");
         assert!(SecurityAttributes::from_sddl(SHARED_SDDL).is_ok());
     }
