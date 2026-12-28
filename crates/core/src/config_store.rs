@@ -3,8 +3,10 @@
 //! Usa só `std::fs` e `serde_json`. A gravação é atômica: escreve e sincroniza
 //! `config.json.tmp`, guarda a versão anterior válida em `config.json.bak` e só
 //! então troca o arquivo principal. Um arquivo de schema futuro nunca é
-//! sobrescrito. Conteúdo inválido é preservado em
-//! `config.corrompido-<timestamp em ms>.json` antes de voltar aos padrões.
+//! sobrescrito. Sempre que um `config.json` corrompido é detectado, na carga ou
+//! antes de um `save`, os bytes originais são preservados em
+//! `config.corrompido-<timestamp em ms>.json`. Se a preservação falhar, o
+//! arquivo corrompido não é sobrescrito.
 
 use std::fmt;
 use std::fs;
@@ -32,8 +34,15 @@ pub enum LoadStatus {
     /// Arquivo principal ausente (primeira execução) ou lido com sucesso.
     Normal,
     /// Principal inválido ou ausente; a última cópia boa veio do `.bak`.
+    ///
+    /// Se o principal estava corrompido, os bytes originais foram preservados
+    /// em `config.corrompido-<timestamp em ms>.json` antes da restauração. Se a
+    /// preservação falhar, o principal corrompido não é sobrescrito.
     FromBackup,
-    /// Nada aproveitável: o principal foi movido para quarentena e valem os padrões.
+    /// Nada aproveitável: valem os padrões. O principal corrompido foi movido
+    /// (ou copiado) para `quarantined`. Se a preservação falhar, o original
+    /// permanece em `config.json` e o próximo `save` só o sobrescreve depois de
+    /// conseguir preservá-lo.
     DefaultsAfterCorruption { quarantined: PathBuf },
     /// O arquivo é de um schema mais novo que o suportado; foi lido, não alterado.
     FutureVersion,
@@ -49,6 +58,12 @@ pub enum StoreError {
         found: u32,
         supported: u32,
     },
+    /// O `config.json` em disco está corrompido e não pôde ser preservado em
+    /// quarentena; a gravação foi abortada sem tocar no arquivo original.
+    QuarantineFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
     Serialize(serde_json::Error),
 }
 
@@ -61,6 +76,11 @@ impl fmt::Display for StoreError {
                 f,
                 "a configuração em disco é da versão {found}, mais nova que a suportada ({supported}); nada foi sobrescrito"
             ),
+            Self::QuarantineFailed { path, source } => write!(
+                f,
+                "não foi possível preservar o config.json corrompido em {}: {source}; o arquivo original não foi sobrescrito",
+                path.display()
+            ),
             Self::Serialize(err) => write!(f, "não foi possível serializar a configuração: {err}"),
         }
     }
@@ -72,6 +92,7 @@ impl std::error::Error for StoreError {
             Self::Io(err) => Some(err),
             Self::InvalidConfig(err) => Some(err),
             Self::Serialize(err) => Some(err),
+            Self::QuarantineFailed { source, .. } => Some(source),
             Self::FutureVersion { .. } => None,
         }
     }
@@ -99,11 +120,18 @@ impl From<serde_json::Error> for StoreError {
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
     dir: PathBuf,
+    /// Failpoint de teste: simula falha de preservação do principal corrompido.
+    #[cfg(test)]
+    fail_quarantine: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ConfigStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            #[cfg(test)]
+            fail_quarantine: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 
     fn main_path(&self) -> PathBuf {
@@ -155,8 +183,11 @@ impl ConfigStore {
     fn recover_from_corruption(&self) -> ConfigLoad {
         match read_config_file(&self.backup_path()) {
             FileRead::Valid(config) => {
-                // Restaura o principal bom; o .bak continua sendo a cópia confiável.
-                let _ = self.write_atomic(&config, false);
+                // Preserva os bytes do principal corrompido antes de restaurar.
+                // Se nem renomear nem copiar funcionar, o principal fica intacto.
+                if self.quarantine_primary().is_ok() {
+                    let _ = self.write_atomic(&config, false);
+                }
                 ConfigLoad {
                     config,
                     status: LoadStatus::FromBackup,
@@ -167,8 +198,9 @@ impl ConfigStore {
                 status: LoadStatus::FutureVersion,
             },
             FileRead::Corrupt | FileRead::Missing => {
-                let quarantined = self.quarantine_path();
-                let _ = fs::rename(self.main_path(), &quarantined);
+                let quarantined = match self.quarantine_primary() {
+                    Ok(path) | Err((path, _)) => path,
+                };
                 ConfigLoad {
                     config: Config::default(),
                     status: LoadStatus::DefaultsAfterCorruption { quarantined },
@@ -180,8 +212,10 @@ impl ConfigStore {
     /// Grava a configuração de forma atômica.
     ///
     /// Recusa config inválido, config de schema futuro e qualquer tentativa de
-    /// sobrescrever um `config.json` de schema futuro. Em falha, o arquivo
-    /// principal anterior permanece intacto.
+    /// sobrescrever um `config.json` de schema futuro. Um principal corrompido
+    /// é colocado em quarentena antes da troca; se não puder ser preservado, o
+    /// `save` falha com [`StoreError::QuarantineFailed`] sem tocar no arquivo.
+    /// Em qualquer falha, o principal anterior permanece intacto.
     pub fn save(&self, config: &Config) -> Result<(), StoreError> {
         if config.schema_version > CURRENT_SCHEMA {
             return Err(StoreError::FutureVersion {
@@ -195,14 +229,68 @@ impl ConfigStore {
         }
         candidate.validate().map_err(StoreError::InvalidConfig)?;
 
-        if let FileRead::Future(on_disk) = read_config_file(&self.main_path()) {
-            return Err(StoreError::FutureVersion {
+        match read_config_file(&self.main_path()) {
+            FileRead::Future(on_disk) => Err(StoreError::FutureVersion {
                 found: on_disk.schema_version,
                 supported: CURRENT_SCHEMA,
-            });
+            }),
+            FileRead::Corrupt => {
+                // Nunca sobrescreve um principal corrompido sem preservar os bytes.
+                self.quarantine_primary()
+                    .map_err(|(path, source)| StoreError::QuarantineFailed { path, source })?;
+                self.write_atomic(&candidate, true)
+            }
+            FileRead::Missing | FileRead::Valid(_) => self.write_atomic(&candidate, true),
+        }
+    }
+
+    /// Preserva o `config.json` corrompido em `config.corrompido-<ts>.json`.
+    ///
+    /// Tenta primeiro mover o arquivo. Se o rename falhar (por exemplo, com o
+    /// arquivo aberto por outro processo), copia os bytes para um arquivo novo
+    /// e sincroniza. Em erro devolve o caminho pretendido e o motivo; nesse
+    /// caso nenhum byte do principal foi alterado.
+    fn quarantine_primary(&self) -> Result<PathBuf, (PathBuf, io::Error)> {
+        #[cfg(test)]
+        if self
+            .fail_quarantine
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let intended = self.quarantine_path();
+            return Err((
+                intended,
+                io::Error::other("falha de quarentena simulada pelo teste"),
+            ));
         }
 
-        self.write_atomic(&candidate, true)
+        let main = self.main_path();
+        let target = self.quarantine_path();
+        match fs::rename(&main, &target) {
+            Ok(()) => Ok(target),
+            Err(rename_error) => {
+                let bytes = fs::read(&main).map_err(|read_error| {
+                    (
+                        target.clone(),
+                        io::Error::new(
+                            read_error.kind(),
+                            format!("rename: {rename_error}; leitura: {read_error}"),
+                        ),
+                    )
+                })?;
+                write_new_synced(&target, &bytes).map_err(|copy_error| {
+                    (
+                        target.clone(),
+                        io::Error::new(
+                            copy_error.kind(),
+                            format!("rename: {rename_error}; cópia: {copy_error}"),
+                        ),
+                    )
+                })?;
+                // Cópia garantida em disco: remover o principal é melhor esforço.
+                let _ = fs::remove_file(&main);
+                Ok(target)
+            }
+        }
     }
 
     fn write_atomic(&self, config: &Config, rotate_backup: bool) -> Result<(), StoreError> {
@@ -347,6 +435,20 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Cria um arquivo novo sem sobrescrever um existente, grava e sincroniza.
+fn write_new_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    if result.is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +497,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn quarantine_files(dir: &TempDir) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("config.corrompido-") && name.ends_with(".json")
+                    })
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn fail_quarantine(store: &ConfigStore) {
+        store.fail_quarantine.store(true, Ordering::SeqCst);
     }
 
     fn sample_config() -> Config {
@@ -491,15 +613,18 @@ mod tests {
         assert!(dir.file("config.json.bak").exists());
 
         // Trunca o principal no meio de um JSON.
-        fs::write(
-            dir.file("config.json"),
-            b"{\"schema_version\": 1, \"theme\": \"li",
-        )
-        .unwrap();
+        let truncated = b"{\"schema_version\": 1, \"theme\": \"li";
+        fs::write(dir.file("config.json"), truncated).unwrap();
 
         let load = store.load();
         assert_eq!(load.status, LoadStatus::FromBackup);
         assert_eq!(load.config, first);
+
+        // Os bytes corrompidos ficam preservados em quarentena, mesmo com o
+        // principal restaurado a partir do backup.
+        let quarantined = quarantine_files(&dir);
+        assert_eq!(quarantined.len(), 1, "{quarantined:?}");
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), truncated);
 
         // O principal é restaurado e a próxima leitura é normal.
         let again = store.load();
@@ -578,14 +703,20 @@ mod tests {
         // a segunda promove `good` a config.json.bak.
         store.save(&good).unwrap();
         assert!(dir.file("config.json.bak").exists());
-        fs::write(
-            dir.file("config.json"),
-            br#"{"schema_version":1,"indicators":{"order":["gpu","gpu","weather"]}}"#,
-        )
-        .unwrap();
+        let before_recovery = quarantine_files(&dir);
+        let invalid_values =
+            br#"{"schema_version":1,"indicators":{"order":["gpu","gpu","weather"]}}"#;
+        fs::write(dir.file("config.json"), invalid_values).unwrap();
         let from_backup = store.load();
         assert_eq!(from_backup.status, LoadStatus::FromBackup);
         assert_eq!(from_backup.config, good);
+        let after_recovery = quarantine_files(&dir);
+        let added: Vec<_> = after_recovery
+            .iter()
+            .filter(|path| !before_recovery.contains(path))
+            .collect();
+        assert_eq!(added.len(), 1, "{after_recovery:?}");
+        assert_eq!(fs::read(added[0]).unwrap(), invalid_values);
     }
 
     #[test]
@@ -728,5 +859,83 @@ mod tests {
         assert_eq!(load.config, first);
         assert!(dir.file("config.json").exists());
         assert_eq!(store.load().status, LoadStatus::Normal);
+    }
+
+    #[test]
+    fn unpreservable_corrupt_primary_with_backup_is_not_overwritten() {
+        let dir = TempDir::new();
+        let store = dir.store();
+        let first = Config {
+            theme: Theme::Dark,
+            ..Config::default()
+        };
+        let second = Config {
+            theme: Theme::Light,
+            ..Config::default()
+        };
+        store.save(&first).unwrap();
+        store.save(&second).unwrap();
+        let corrupt = b"isto nao e um config valido";
+        fs::write(dir.file("config.json"), corrupt).unwrap();
+        let backup_bytes = fs::read(dir.file("config.json.bak")).unwrap();
+
+        // Sem conseguir preservar, a carga usa o backup e não toca no principal.
+        fail_quarantine(&store);
+        let load = store.load();
+        assert_eq!(load.status, LoadStatus::FromBackup);
+        assert_eq!(load.config, first);
+        assert_eq!(fs::read(dir.file("config.json")).unwrap(), corrupt);
+        assert!(quarantine_files(&dir).is_empty());
+
+        // O save se recusa a sobrescrever o principal corrompido sem preservá-lo.
+        let err = store.save(&second).unwrap_err();
+        assert!(
+            matches!(err, StoreError::QuarantineFailed { .. }),
+            "{err:?}"
+        );
+        assert_eq!(fs::read(dir.file("config.json")).unwrap(), corrupt);
+        assert_eq!(fs::read(dir.file("config.json.bak")).unwrap(), backup_bytes);
+        assert!(quarantine_files(&dir).is_empty());
+        assert!(!dir.file("config.json.tmp").exists());
+
+        // Quando a preservação volta a funcionar, o save guarda os bytes e grava.
+        store.fail_quarantine.store(false, Ordering::SeqCst);
+        store.save(&second).unwrap();
+        let quarantined = quarantine_files(&dir);
+        assert_eq!(quarantined.len(), 1, "{quarantined:?}");
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), corrupt);
+        let load = store.load();
+        assert_eq!(load.status, LoadStatus::Normal);
+        assert_eq!(load.config, second);
+    }
+
+    #[test]
+    fn unpreservable_corruption_without_backup_is_not_overwritten() {
+        let dir = TempDir::new();
+        let store = dir.store();
+        let corrupt = b"lixo sem backup";
+        fs::write(dir.file("config.json"), corrupt).unwrap();
+        fail_quarantine(&store);
+
+        let load = store.load();
+        assert_eq!(load.config, Config::default());
+        match load.status {
+            LoadStatus::DefaultsAfterCorruption { quarantined } => {
+                // A preservação falhou: o caminho é só a intenção, nada foi criado.
+                assert!(!quarantined.exists());
+            }
+            other => panic!("status inesperado: {other:?}"),
+        }
+        assert_eq!(fs::read(dir.file("config.json")).unwrap(), corrupt);
+        assert!(quarantine_files(&dir).is_empty());
+
+        let err = store.save(&Config::default()).unwrap_err();
+        assert!(
+            matches!(err, StoreError::QuarantineFailed { .. }),
+            "{err:?}"
+        );
+        assert_eq!(fs::read(dir.file("config.json")).unwrap(), corrupt);
+        assert!(quarantine_files(&dir).is_empty());
+        assert!(!dir.file("config.json.tmp").exists());
     }
 }
