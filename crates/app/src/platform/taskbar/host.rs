@@ -62,6 +62,8 @@ pub const HOST_CLASS: &str = "MonitorDeBarra.Host";
 const WM_APP_COMMAND: u32 = WM_APP + 40;
 /// `WM_APP` da thread da barra: há snapshot novo no slot compartilhado.
 const WM_APP_SNAPSHOT: u32 = WM_APP + 41;
+/// `WM_APP` da janela da faixa: solta a captura do mouse fora de empréstimos do estado.
+const WM_APP_RELEASE_CAPTURE: u32 = WM_APP + 42;
 
 const TIMER_TICK: usize = 1;
 const TIMER_RESUME: usize = 2;
@@ -509,6 +511,36 @@ fn mouse_position(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+/// Resultado da soltura do botão esquerdo sobre a faixa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragRelease {
+    /// Não havia gesto de arrasto ativo (por exemplo, gesto cancelado): ignora.
+    Ignore,
+    /// Pressão abaixo do limiar: é clique, sujeito ao hit-test.
+    Click,
+    /// Arrasto concluído: salva a distância em DIP até a bandeja.
+    Commit { gap_dip: i32 },
+}
+
+impl DragRelease {
+    fn releases_capture(self) -> bool {
+        !matches!(self, Self::Ignore)
+    }
+}
+
+/// Decide o que fazer ao soltar o botão esquerdo, já com o rastreador tomado do estado.
+fn classify_drag_release(tracker: Option<DragTracker>, drag_gap_dip: Option<i32>) -> DragRelease {
+    let Some(tracker) = tracker else {
+        return DragRelease::Ignore;
+    };
+    if !tracker.is_dragging() {
+        return DragRelease::Click;
+    }
+    DragRelease::Commit {
+        gap_dip: drag_gap_dip.unwrap_or(0).clamp(0, MAX_POSITION_DIP),
+    }
+}
+
 /// Entrada de colocação montada a partir de um snapshot de geometria, com a idade
 /// calculada no instante da chamada.
 fn placement_input(snapshot: &GeometrySnapshot) -> PlacementInput {
@@ -860,8 +892,19 @@ pub(crate) unsafe fn handle_strip_message(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if let Some(state) = unsafe { state_ptr.as_mut() } {
-                state.on_left_button_up(hwnd, lparam);
+            let release = match unsafe { state_ptr.as_mut() } {
+                Some(state) => state.on_left_button_up(),
+                None => DragRelease::Ignore,
+            };
+            if release.releases_capture() {
+                // Fora do empréstimo de `HostState`: `ReleaseCapture` envia
+                // `WM_CAPTURECHANGED` sincronamente para a própria faixa.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if release != DragRelease::Ignore
+                && let Some(state) = unsafe { state_ptr.as_mut() }
+            {
+                state.finish_left_button_up(release, lparam);
             }
             LRESULT(0)
         }
@@ -869,6 +912,12 @@ pub(crate) unsafe fn handle_strip_message(
             if let Some(state) = unsafe { state_ptr.as_mut() } {
                 state.on_capture_changed();
             }
+            LRESULT(0)
+        }
+        WM_APP_RELEASE_CAPTURE => {
+            // Sem emprestar `HostState`: `ReleaseCapture` pode enviar
+            // `WM_CAPTURECHANGED` sincronamente e reentrar neste procedimento.
+            let _ = unsafe { ReleaseCapture() };
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -922,6 +971,7 @@ impl HostState {
     }
 
     fn destroy_strip_and_tip(&mut self) {
+        self.cancel_drag();
         if let Some(tip) = self.tip.take() {
             strip::destroy_window(tip);
         }
@@ -1009,11 +1059,32 @@ impl HostState {
             return;
         }
         self.placement_settings = placement;
-        self.drag = None;
-        self.drag_gap_dip = None;
+        self.cancel_drag();
         self.validate_taskbar_and_strip();
         let now = self.now_ms();
         self.evaluate(now);
+    }
+
+    /// Cancela um gesto de arrasto em andamento e agenda a liberação da captura
+    /// fora de qualquer empréstimo de `HostState`.
+    fn cancel_drag(&mut self) {
+        let had_drag = self.drag.take().is_some();
+        self.drag_gap_dip = None;
+        if !had_drag {
+            return;
+        }
+        if let Some(strip_hwnd) = self.strip
+            && unsafe { is_window_alive(strip_hwnd) }
+        {
+            let _ = unsafe {
+                PostMessageW(
+                    Some(strip_hwnd),
+                    WM_APP_RELEASE_CAPTURE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
     }
 
     fn effective_offset_dip(&self) -> i32 {
@@ -1058,6 +1129,7 @@ impl HostState {
             if alive && parent == Some(taskbar) {
                 return true;
             }
+            self.cancel_drag();
             if alive {
                 strip::destroy_window(strip_hwnd);
             }
@@ -1379,6 +1451,7 @@ impl HostState {
     fn on_power(&mut self, event: u32) -> bool {
         match self.power.on_event(event) {
             PowerAction::Suspend => {
+                self.cancel_drag();
                 self.hide_tip();
                 self.clear_hover();
                 true
@@ -1433,8 +1506,6 @@ impl HostState {
     /// Explorer reiniciou ou a barra mudou de HWND: limpa órfãs, zera geometria e histerese,
     /// recria a faixa (oculta) e emite `PlacementChanged(Hidden)` se preciso.
     fn adopt_taskbar(&mut self, new_taskbar: Option<HWND>, device: Option<String>) {
-        self.drag = None;
-        self.drag_gap_dip = None;
         self.destroy_strip_and_tip();
         self.taskbar = new_taskbar;
         self.target_device = device;
@@ -1486,6 +1557,7 @@ impl HostState {
                 None
             };
             if !alive || parent != self.taskbar {
+                self.cancel_drag();
                 if alive {
                     strip::destroy_window(strip_hwnd);
                 }
@@ -1600,40 +1672,44 @@ impl HostState {
         self.drag_gap_dip = None;
         self.clear_hover();
         self.hide_tip();
+        self.apply_visible();
     }
 
-    fn on_left_button_up(&mut self, _hwnd: HWND, lparam: LPARAM) {
+    /// Toma o rastreador do estado e decide a soltura sem tocar na captura.
+    fn on_left_button_up(&mut self) -> DragRelease {
         self.hide_tip();
-        if let Some(tracker) = self.drag.take() {
-            let _ = unsafe { ReleaseCapture() };
-            if tracker.is_dragging() {
-                let gap = self
-                    .drag_gap_dip
-                    .take()
-                    .unwrap_or(0)
-                    .clamp(0, MAX_POSITION_DIP);
+        let release = classify_drag_release(self.drag.take(), self.drag_gap_dip);
+        self.drag_gap_dip = None;
+        release
+    }
+
+    /// Aplica a soltura depois que a captura já foi liberada, sem empréstimo ativo.
+    fn finish_left_button_up(&mut self, release: DragRelease, lparam: LPARAM) {
+        match release {
+            DragRelease::Ignore => {}
+            DragRelease::Click => {
+                let (x, y) = mouse_position(lparam);
+                let hit = self
+                    .layout
+                    .as_ref()
+                    .and_then(|layout| layout.hit_test(x, y));
+                if let Some(kind) = hit.and_then(|index| self.model.kind_at(index)) {
+                    self.send_event(TaskbarEvent::SegmentClicked(kind));
+                }
+            }
+            DragRelease::Commit { gap_dip } => {
                 if let Some(device) = self.target_device.clone() {
                     self.placement_settings
                         .positions
-                        .insert(device.clone(), gap);
+                        .insert(device.clone(), gap_dip);
                     self.send_event(TaskbarEvent::PositionChanged {
                         monitor: device,
-                        gap_dip: gap,
+                        gap_dip,
                     });
                 }
                 let now = self.now_ms();
                 self.evaluate(now);
-                return;
             }
-            self.drag_gap_dip = None;
-        }
-        let (x, y) = mouse_position(lparam);
-        let hit = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.hit_test(x, y));
-        if let Some(kind) = hit.and_then(|index| self.model.kind_at(index)) {
-            self.send_event(TaskbarEvent::SegmentClicked(kind));
         }
     }
 
@@ -1646,7 +1722,7 @@ impl HostState {
     }
 
     fn reset_position(&mut self) {
-        self.drag_gap_dip = None;
+        self.cancel_drag();
         let device = self.target_device.clone();
         if let Some(device) = &device {
             self.placement_settings.positions.insert(device.clone(), 0);
@@ -2103,5 +2179,31 @@ mod tests {
         assert!(modal.leave());
         assert!(!modal.is_pending());
         assert!(!modal.leave());
+    }
+
+    /// Sem rastreador não há clique; abaixo do limiar é clique; acima vira commit com
+    /// gap limitado a `0..=MAX_POSITION_DIP`. Só Click/Commit liberam a captura.
+    #[test]
+    fn drag_release_classifies_click_commit_ignore_and_clamps_gap() {
+        assert_eq!(classify_drag_release(None, Some(240)), DragRelease::Ignore);
+        assert!(!DragRelease::Ignore.releases_capture());
+
+        let pending = DragTracker::new(100, 10, 50, 1.0);
+        let click = classify_drag_release(Some(pending), Some(240));
+        assert_eq!(click, DragRelease::Click);
+        assert!(click.releases_capture());
+
+        let mut dragged = DragTracker::new(100, 10, 50, 1.0);
+        assert!(dragged.update(120, 10));
+        for (gap, expected) in [
+            (Some(240), 240),
+            (Some(-5), 0),
+            (Some(MAX_POSITION_DIP + 1), MAX_POSITION_DIP),
+            (None, 0),
+        ] {
+            let release = classify_drag_release(Some(dragged), gap);
+            assert_eq!(release, DragRelease::Commit { gap_dip: expected });
+            assert!(release.releases_capture());
+        }
     }
 }

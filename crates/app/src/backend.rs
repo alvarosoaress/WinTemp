@@ -1666,6 +1666,54 @@ mod tests {
     }
 
     #[test]
+    fn position_changed_zero_gap_is_valid_and_overwrites_saved_offset() {
+        let mut config = Config::default();
+        config.tray.positions.insert("\\\\.\\DISPLAY2".into(), 240);
+        let (mut coordinator, _clock, mut ports) = setup(config);
+        let rx = connect(&mut coordinator, &mut ports, 1);
+        let _ = recv(&rx);
+
+        coordinator.handle_event(
+            BackendEvent::Taskbar(TaskbarEvent::PositionChanged {
+                monitor: "\\\\.\\DISPLAY2".into(),
+                gap_dip: 0,
+            }),
+            &mut ports,
+        );
+        assert_eq!(ports.saves.len(), 1);
+        let (request_id, candidate) = ports.saves[0].clone();
+        assert_eq!(candidate.tray.positions.get("\\\\.\\DISPLAY2"), Some(&0));
+
+        coordinator.handle_event(
+            BackendEvent::SaveResult {
+                request_id,
+                result: Ok(()),
+            },
+            &mut ports,
+        );
+        let UiServerMessage::Snapshot(snapshot) = recv(&rx) else {
+            panic!("esperado Snapshot");
+        };
+        assert_eq!(
+            coordinator.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&0)
+        );
+        assert_eq!(
+            snapshot.config.tray.positions.get("\\\\.\\DISPLAY2"),
+            Some(&0)
+        );
+        assert_eq!(
+            ports
+                .taskbar_placements
+                .last()
+                .expect("colocação enviada")
+                .positions
+                .get("\\\\.\\DISPLAY2"),
+            Some(&0)
+        );
+    }
+
+    #[test]
     fn position_changed_rejects_negative_or_too_large_gap() {
         let (mut coordinator, _clock, mut ports) = setup(Config::default());
         let rx = connect(&mut coordinator, &mut ports, 1);
