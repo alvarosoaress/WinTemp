@@ -40,9 +40,15 @@ pub enum IconPrimitive {
     },
 }
 
-/// Todos os ícones possíveis, em ordem estável.
+/// Todos os ícones desenháveis, em ordem estável.
 pub fn all_icons() -> Vec<IconKind> {
-    let mut icons = vec![IconKind::Gpu, IconKind::Cpu];
+    let mut icons = vec![
+        IconKind::Gpu,
+        IconKind::GpuFan,
+        IconKind::Cpu,
+        IconKind::CpuCircuit,
+        IconKind::Thermometer,
+    ];
     for weather in [
         WeatherIcon::ClearDay,
         WeatherIcon::ClearNight,
@@ -67,12 +73,12 @@ pub fn all_icons() -> Vec<IconKind> {
 pub fn primitives(icon: IconKind) -> Vec<IconPrimitive> {
     match icon {
         IconKind::Gpu => gpu_icon(),
+        IconKind::GpuFan => gpu_fan_icon(),
         IconKind::Cpu => cpu_icon(),
+        IconKind::CpuCircuit => cpu_circuit_icon(),
+        IconKind::Thermometer => thermometer_icon(),
         IconKind::Weather(weather) => weather_icon(weather),
-        // Variantes adicionadas na Tarefa 1; os desenhos entram na Tarefa 2.
-        IconKind::GpuFan | IconKind::CpuCircuit | IconKind::Thermometer | IconKind::None => {
-            Vec::new()
-        }
+        IconKind::None => Vec::new(),
     }
 }
 
@@ -120,6 +126,46 @@ fn gpu_icon() -> Vec<IconPrimitive> {
         // Conector da placa.
         line((4.0, 12.5), (4.0, 14.5), 1.3),
         line((12.0, 12.5), (12.0, 14.5), 1.3),
+    ]
+}
+
+fn gpu_fan_icon() -> Vec<IconPrimitive> {
+    let mut shapes = vec![
+        circle((8.0, 8.0), 5.8, false, 1.4),
+        circle((8.0, 8.0), 1.35, true, 0.0),
+    ];
+    let blade = [(8.0, 7.4), (6.2, 5.4), (7.4, 2.8), (9.6, 3.6), (9.0, 5.8)];
+    for turn in 0..4 {
+        let mut points = blade.to_vec();
+        for _ in 0..turn {
+            points = points.into_iter().map(|(x, y)| (16.0 - y, x)).collect();
+        }
+        shapes.push(path(points, true, true, 0.0));
+    }
+    shapes
+}
+
+fn cpu_circuit_icon() -> Vec<IconPrimitive> {
+    vec![
+        rounded_rect((5.2, 5.2, 10.8, 10.8), 1.2, false, 1.4),
+        circle((8.0, 8.0), 1.3, true, 0.0),
+        line((5.2, 5.2), (3.3, 3.3), 1.2),
+        line((10.8, 5.2), (12.7, 3.3), 1.2),
+        line((5.2, 10.8), (3.3, 12.7), 1.2),
+        line((10.8, 10.8), (12.7, 12.7), 1.2),
+        circle((2.5, 2.5), 1.2, false, 1.2),
+        circle((13.5, 2.5), 1.2, false, 1.2),
+        circle((2.5, 13.5), 1.2, false, 1.2),
+        circle((13.5, 13.5), 1.2, false, 1.2),
+    ]
+}
+
+/// Termômetro na caixa 16×16 (também usado pelo ícone único da bandeja).
+pub fn thermometer_icon() -> Vec<IconPrimitive> {
+    vec![
+        rounded_rect((6.0, 1.2, 10.0, 11.6), 2.0, false, 1.6),
+        circle((8.0, 12.2), 2.9, true, 0.0),
+        line((8.0, 6.0), (8.0, 11.0), 1.4),
     ]
 }
 
@@ -374,7 +420,11 @@ mod tests {
     #[test]
     fn every_icon_is_non_empty_and_fits_the_16_dip_box() {
         let icons = all_icons();
-        assert_eq!(icons.len(), 15, "2 de hardware + 13 de clima");
+        assert_eq!(
+            icons.len(),
+            18,
+            "4 de hardware + 1 termômetro + 13 de clima"
+        );
         for icon in icons {
             let shapes = primitives(icon);
             assert!(!shapes.is_empty(), "{icon:?} sem primitivas");
@@ -425,6 +475,106 @@ mod tests {
         assert!(
             cpu.iter()
                 .any(|s| matches!(s, IconPrimitive::RoundedRect { filled: false, .. }))
+        );
+    }
+
+    #[test]
+    fn none_icon_has_no_primitives() {
+        assert!(primitives(IconKind::None).is_empty());
+    }
+
+    #[test]
+    fn new_hardware_icons_have_their_signature_marks() {
+        let fan = primitives(IconKind::GpuFan);
+        assert!(
+            fan.iter().any(|s| matches!(
+                s,
+                IconPrimitive::Circle {
+                    filled: false,
+                    radius,
+                    ..
+                } if *radius >= 5.0
+            )),
+            "ventoinha precisa do anel externo"
+        );
+        assert!(
+            fan.iter().any(|s| matches!(
+                s,
+                IconPrimitive::Circle {
+                    filled: true,
+                    radius,
+                    ..
+                } if *radius <= 1.5
+            )),
+            "ventoinha precisa do cubo central"
+        );
+        assert_eq!(
+            fan.iter()
+                .filter(|s| matches!(
+                    s,
+                    IconPrimitive::Path {
+                        filled: true,
+                        closed: true,
+                        ..
+                    }
+                ))
+                .count(),
+            4,
+            "ventoinha precisa de 4 pás preenchidas"
+        );
+
+        let circuit = primitives(IconKind::CpuCircuit);
+        assert!(
+            circuit
+                .iter()
+                .any(|s| matches!(s, IconPrimitive::RoundedRect { filled: false, .. })),
+            "circuito precisa do chip central"
+        );
+        assert!(
+            circuit
+                .iter()
+                .any(|s| matches!(s, IconPrimitive::Circle { filled: true, .. })),
+            "circuito precisa do núcleo"
+        );
+        assert_eq!(
+            circuit
+                .iter()
+                .filter(|s| matches!(s, IconPrimitive::Circle { filled: false, .. }))
+                .count(),
+            4,
+            "circuito precisa de 4 contatos"
+        );
+        assert!(
+            circuit
+                .iter()
+                .filter(|s| matches!(s, IconPrimitive::Line { .. }))
+                .count()
+                >= 4,
+            "circuito precisa de 4 trilhas"
+        );
+
+        let thermometer = primitives(IconKind::Thermometer);
+        assert!(
+            thermometer
+                .iter()
+                .any(|s| matches!(s, IconPrimitive::RoundedRect { filled: false, .. })),
+            "termômetro precisa da haste"
+        );
+        assert!(
+            thermometer.iter().any(|s| matches!(
+                s,
+                IconPrimitive::Circle {
+                    filled: true,
+                    radius,
+                    ..
+                } if *radius >= 2.5
+            )),
+            "termômetro precisa do bulbo"
+        );
+        assert!(
+            thermometer
+                .iter()
+                .any(|s| matches!(s, IconPrimitive::Line { .. }))
         );
     }
 

@@ -2,11 +2,13 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Rgba, Role, Window, div, px, svg};
-use monitor_core::config::{RefreshKind, SENSOR_INTERVALS_SECS, WEATHER_INTERVALS_MINS};
-use monitor_core::domain::{IndicatorKind, IndicatorState, ReadingState};
+use monitor_core::config::{
+    IconConfig, RefreshKind, SENSOR_INTERVALS_SECS, WEATHER_INTERVALS_MINS,
+};
+use monitor_core::domain::{IndicatorKind, IndicatorState, ReadingState, WeatherIcon};
 use monitor_core::ui_ipc::{AppSnapshot, UiCommand};
 
-use crate::assets::{icon_kind_path, weather_icon_path};
+use crate::assets::icon_kind_path;
 use crate::panel_app::PanelApp;
 use crate::theme::Palette;
 use crate::view_model::{
@@ -27,12 +29,16 @@ fn kind_name(kind: IndicatorKind) -> &'static str {
     }
 }
 
-fn indicator_icon_path(snapshot: &AppSnapshot, kind: IndicatorKind) -> &'static str {
-    match kind {
-        IndicatorKind::Gpu => "icons/gpu.svg",
-        IndicatorKind::Cpu => "icons/cpu.svg",
-        IndicatorKind::Weather => weather_icon_path(snapshot.weather.icon),
-    }
+fn icon_path_for(
+    icons: IconConfig,
+    kind: IndicatorKind,
+    weather: WeatherIcon,
+) -> Option<&'static str> {
+    icon_kind_path(icons.indicator_icon(kind, weather))
+}
+
+fn indicator_icon_path(snapshot: &AppSnapshot, kind: IndicatorKind) -> Option<&'static str> {
+    icon_path_for(snapshot.config.icons, kind, snapshot.weather.icon)
 }
 
 fn indicator_value(
@@ -130,25 +136,19 @@ fn preview_strip(snapshot: &AppSnapshot, palette: &Palette) -> AnyElement {
         .gap(px(12.0))
         .children(items.into_iter().map(|view| {
             let color = preview_color(snapshot, view, palette);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(
-                    svg()
-                        .path(icon_kind_path(view.icon))
-                        .size(px(14.0))
-                        .text_color(color),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_FAMILY)
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(18.0))
-                        .text_color(color)
-                        .child(view.text.clone()),
-                )
+            let mut item = div().flex().items_center().gap(px(5.0));
+            if let Some(path) = icon_kind_path(view.icon) {
+                item = item.child(svg().path(path).size(px(14.0)).text_color(color));
+            }
+            item.child(
+                div()
+                    .font_family(FONT_FAMILY)
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(18.0))
+                    .text_color(color)
+                    .child(view.text.clone()),
+            )
         }))
         .into_any_element()
 }
@@ -231,7 +231,7 @@ fn indicator_rows(
             if visible { "Visível" } else { "Oculto" }
         );
 
-        let row = div()
+        let mut row = div()
             .id(format!("indicator-row-{name}"))
             .role(Role::Group)
             .aria_label(row_a11y)
@@ -242,17 +242,15 @@ fn indicator_rows(
             .py(px(10.0))
             .when(index < last_index, |el| {
                 el.border_b_1().border_color(palette.border)
-            })
-            .child(
-                svg()
-                    .path(indicator_icon_path(snapshot, kind))
-                    .size(px(18.0))
-                    .text_color(if visible {
-                        palette.text
-                    } else {
-                        palette.text_secondary
-                    }),
-            )
+            });
+        if let Some(path) = indicator_icon_path(snapshot, kind) {
+            row = row.child(svg().path(path).size(px(18.0)).text_color(if visible {
+                palette.text
+            } else {
+                palette.text_secondary
+            }));
+        }
+        let row = row
             .child(
                 div()
                     .flex()
@@ -583,7 +581,52 @@ pub(crate) fn render(
 mod tests {
     use super::*;
     use crate::view_model::ToastTone;
+    use monitor_core::config::{CpuIconChoice, GpuIconChoice, WeatherIconChoice};
     use monitor_core::ui_ipc::UiValue;
+
+    #[test]
+    fn panel_icon_path_follows_config_and_weather_condition() {
+        let mut icons = IconConfig::default();
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Gpu, WeatherIcon::ClearDay),
+            Some("icons/gpu.svg")
+        );
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Cpu, WeatherIcon::ClearDay),
+            Some("icons/cpu.svg")
+        );
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Weather, WeatherIcon::Rain),
+            Some("icons/rain.svg")
+        );
+
+        icons.gpu = GpuIconChoice::Fan;
+        icons.cpu = CpuIconChoice::Circuit;
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Gpu, WeatherIcon::ClearDay),
+            Some("icons/gpu-fan.svg")
+        );
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Cpu, WeatherIcon::ClearDay),
+            Some("icons/cpu-circuit.svg")
+        );
+
+        icons.gpu = GpuIconChoice::None;
+        icons.cpu = CpuIconChoice::None;
+        icons.weather = WeatherIconChoice::None;
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Gpu, WeatherIcon::ClearDay),
+            None
+        );
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Cpu, WeatherIcon::ClearDay),
+            None
+        );
+        assert_eq!(
+            icon_path_for(icons, IndicatorKind::Weather, WeatherIcon::ClearDay),
+            None
+        );
+    }
 
     #[test]
     fn refresh_control_during_weather_cooldown_stays_enabled_and_shows_secondary_text() {
